@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.idea/
+venv/
+
+# dataset and checkpoints are not committed
+data/
+models/*.pt
+
+# Gradio
+flagged/
+.gradio/
