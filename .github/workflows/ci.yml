@@ -4,18 +4,72 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.13"
+      - run: pip install "ruff==0.16.9"   # pinned: a new ruff release must not break the build
+      - run: ruff check .
+
+  test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}   # reported, but not blocking until its first green run
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python-version: "3.11" }
+          - { os: ubuntu-latest, python-version: "3.13" }
+          - { os: windows-latest, python-version: "3.11" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install CPU PyTorch
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      - name: Install other dependencies
-        run: pip install scikit-learn numpy pillow matplotlib tqdm pytest
+      - name: Install the package with all extras used by the tests
+        run: pip install -e ".[dev,serve,onnx,faiss]"
       - name: Run tests
         run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the API image
+        run: docker build -t patchcore-api .
+      - name: Create a throw-away model with the image itself
+        run: |
+          mkdir -p ci-models ci-data && chmod 777 ci-models ci-data
+          docker run --rm -v "$PWD/ci-models:/models" -v "$PWD/ci-data:/data" patchcore-api python -c "
+          import torch, numpy as np
+          from PIL import Image
+          from patchcore import PatchCore, PatchCoreConfig
+          m = PatchCore(PatchCoreConfig(backbone='resnet18', pretrained=False), device='cpu')
+          m.memory_bank = torch.randn(256, 384)
+          m.config.threshold = 1.0
+          m.config.calibration = {'method': 'ci smoke test'}
+          m.save('/models/demo.pt')
+          Image.fromarray(np.random.randint(0, 255, (256, 256, 3), dtype=np.uint8)).save('/data/part.png')
+          "
+      - name: Start the API and call every endpoint
+        run: |
+          docker run -d --name api -p 8000:8000 -v "$PWD/ci-models:/models:ro" patchcore-api
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 2; done
+          curl -sf localhost:8000/health | grep '"demo"'
+          curl -sf localhost:8000/categories
+          curl -sf -F "file=@ci-data/part.png" localhost:8000/predict/demo | tee response.json
+          grep -q '"is_defect"' response.json
+      - name: Container logs
+        if: always()
+        run: docker logs api || true

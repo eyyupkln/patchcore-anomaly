@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .idea/
+patchcore_results/
 venv/
 
 # dataset and checkpoints are not committed
@@ -12,3 +13,12 @@ models/*.pt
 # Gradio
 flagged/
 .gradio/
+
+# deploy_space.py output
+build/
+*.egg-info/
+.ruff_cache/
+.mypy_cache/
+
+# predict.py output
+predictions/

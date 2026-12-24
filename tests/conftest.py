@@ -1,16 +1,34 @@
-"""Builds a tiny fake MVTec category so tests run on CPU without the real dataset."""
+"""Shared fixtures: a tiny synthetic MVTec category and a model fitted on it (CPU, seconds)."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
+from torch.utils.data import DataLoader
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
-SIZE = 96
+from patchcore import MVTecDataset, PatchCore, PatchCoreConfig  # noqa: E402
+
+SIZE = 96          # synthetic image size; also used as resize/crop size in the tests
+N_TRAIN = 10
+
+
+def run(*args: str) -> subprocess.CompletedProcess:
+    """Run a script of this repo under the conditions of a Turkish Windows console.
+
+    Output is encoded as cp1254, so printing a character that code page lacks fails, and so does reading
+    or writing a text file without an explicit encoding (PEP 597), whose default differs per system.
+    """
+    env = {**os.environ, "PYTHONIOENCODING": "cp1254", "PYTHONWARNDEFAULTENCODING": "1",
+           "PYTHONWARNINGS": "error::EncodingWarning:__main__"}
+    return subprocess.run([sys.executable, *args], cwd=ROOT, env=env, capture_output=True, encoding="cp1254")
 
 
 def texture(rng: np.random.Generator) -> np.ndarray:
@@ -34,7 +52,7 @@ def fake_mvtec(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("mvtec")
     cat = root / "widget"
     rng = np.random.default_rng(0)
-    for split, defect, n in [("train", "good", 8), ("test", "good", 4), ("test", "scratch", 4)]:
+    for split, defect, n in [("train", "good", N_TRAIN), ("test", "good", 4), ("test", "scratch", 4)]:
         d = cat / split / defect
         d.mkdir(parents=True, exist_ok=True)
         for i in range(n):
@@ -46,3 +64,30 @@ def fake_mvtec(tmp_path_factory) -> Path:
                 Image.fromarray(mask).save(gt / f"{i:03d}_mask.png")
             Image.fromarray(img).save(d / f"{i:03d}.png")
     return root
+
+
+def small_model(**kwargs) -> PatchCore:
+    cfg = PatchCoreConfig(backbone="resnet18", pretrained=False, coreset_ratio=0.25,
+                          image_size=SIZE, crop_size=SIZE, blur_sigma=2.0, **kwargs)
+    return PatchCore(cfg, device="cpu")
+
+
+@pytest.fixture(scope="session")
+def fitted(fake_mvtec) -> PatchCore:
+    model = small_model()
+    model.fit(DataLoader(MVTecDataset(fake_mvtec, "widget", "train", SIZE, SIZE), batch_size=4), progress=False)
+    return model
+
+
+@pytest.fixture(scope="session")
+def test_batch(fake_mvtec) -> dict:
+    test = MVTecDataset(fake_mvtec, "widget", "test", SIZE, SIZE)
+    return next(iter(DataLoader(test, batch_size=len(test))))
+
+
+@pytest.fixture(scope="session")
+def model_dir(fitted, tmp_path_factory) -> Path:
+    """A models/ folder with one calibrated checkpoint, as train.py would write it."""
+    d = tmp_path_factory.mktemp("models")
+    fitted.save(d / "widget.pt")
+    return d

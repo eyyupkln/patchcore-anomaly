@@ -1,4 +1,6 @@
 from .data import CATEGORIES, MVTecDataset
 from .model import PatchCore, PatchCoreConfig
 
-__all__ = ["PatchCore", "PatchCoreConfig", "MVTecDataset", "CATEGORIES"]
+__version__ = "1.2.0"
+
+__all__ = ["PatchCore", "PatchCoreConfig", "MVTecDataset", "CATEGORIES", "__version__"]

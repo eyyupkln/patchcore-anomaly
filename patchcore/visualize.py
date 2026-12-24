@@ -37,5 +37,8 @@ def save_panel(path: str | Path, image: np.ndarray, mask: np.ndarray, amap: np.n
         ax.axis("off")
     fig.tight_layout()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=100)
+    path = Path(path)
+    # JPEG keeps a full benchmark's panels small enough to commit; PNG works too.
+    kwargs = {"pil_kwargs": {"quality": 85}} if path.suffix.lower() in {".jpg", ".jpeg"} else {}
+    fig.savefig(path, dpi=100, **kwargs)
     plt.close(fig)

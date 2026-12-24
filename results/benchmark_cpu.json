@@ -1,0 +1,145 @@
+{
+ "hardware": {
+  "cpu": "x86_64",
+  "threads": 2,
+  "python": "3.13.18",
+  "torch": "2.15.0+cu132",
+  "onnxruntime": "1.29.0"
+ },
+ "rows": [
+  {
+   "backbone": "wide_resnet50_2",
+   "runtime": "pytorch",
+   "features_ms": 112.67095950006478,
+   "search_ms": 203.02685850003854,
+   "total_ms": 305.05377399992994,
+   "images_per_s": 3.2781105668282264,
+   "bank_size": 16384,
+   "feature_dim": 1024
+  },
+  {
+   "backbone": "wide_resnet50_2",
+   "runtime": "onnxruntime",
+   "features_ms": 76.18139999999585,
+   "search_ms": 157.07474800001364,
+   "total_ms": 233.85227699998268,
+   "images_per_s": 4.276203819046303,
+   "bank_size": 16384,
+   "feature_dim": 1024
+  },
+  {
+   "backbone": "resnet18",
+   "runtime": "pytorch",
+   "features_ms": 22.75142699988919,
+   "search_ms": 69.32549800001198,
+   "total_ms": 90.17280749992551,
+   "images_per_s": 11.089817736913936,
+   "bank_size": 16384,
+   "feature_dim": 384
+  },
+  {
+   "backbone": "resnet18",
+   "runtime": "onnxruntime",
+   "features_ms": 9.519329500108142,
+   "search_ms": 70.94496699994579,
+   "total_ms": 80.77464899997722,
+   "images_per_s": 12.380121887007915,
+   "bank_size": 16384,
+   "feature_dim": 384
+  }
+ ],
+ "search_scaling": [
+  {
+   "coreset": "1 %",
+   "bank_size": 1638,
+   "search_ms": 17.89793600005396
+  },
+  {
+   "coreset": "10 %",
+   "bank_size": 16385,
+   "search_ms": 141.13884300002155
+  },
+  {
+   "coreset": "25 %",
+   "bank_size": 40964,
+   "search_ms": 393.99466450004184
+  }
+ ],
+ "search_study": {
+  "source": "memory bank of bottle.pt",
+  "database_size": 15601,
+  "dim": 1024,
+  "rows": [
+   {
+    "method": "exact (torch)",
+    "build_s": 3.1519998628937174e-06,
+    "search_ms": 117.28641449997212,
+    "total_ms": 141.60391399991568,
+    "speedup": 1.0,
+    "recall_at_1": 1.0,
+    "max_rel_dist_error": 0.0,
+    "patches_over_1pct_error": 0
+   },
+   {
+    "method": "FAISS flat (exact)",
+    "build_s": 0.08166601200014156,
+    "search_ms": 173.8527585000611,
+    "total_ms": 204.2593974999818,
+    "speedup": 0.6746307364454669,
+    "recall_at_1": 1.0,
+    "max_rel_dist_error": 1.997396429942455e-05,
+    "patches_over_1pct_error": 0
+   },
+   {
+    "method": "FAISS IVF, nprobe 12 (default)",
+    "build_s": 0.7407349340001019,
+    "search_ms": 61.68605500010926,
+    "total_ms": 97.48425950010642,
+    "speedup": 1.9013440639017096,
+    "recall_at_1": 1.0,
+    "max_rel_dist_error": 2.7204398065805435e-05,
+    "patches_over_1pct_error": 0
+   },
+   {
+    "method": "FAISS IVF, nprobe 4",
+    "build_s": 0.6488087510001606,
+    "search_ms": 21.94740149991503,
+    "total_ms": 51.918495500103745,
+    "speedup": 5.343977258557292,
+    "recall_at_1": 0.9426020383834839,
+    "max_rel_dist_error": 0.3025989234447479,
+    "patches_over_1pct_error": 39
+   },
+   {
+    "method": "FAISS HNSW, ef 128 (default)",
+    "build_s": 1.359713092999982,
+    "search_ms": 58.45024450002256,
+    "total_ms": 83.54461199996877,
+    "speedup": 2.006602632773022,
+    "recall_at_1": 1.0,
+    "max_rel_dist_error": 2.7204398065805435e-05,
+    "patches_over_1pct_error": 0
+   },
+   {
+    "method": "FAISS HNSW, ef 64",
+    "build_s": 1.405649130000029,
+    "search_ms": 43.22705200013388,
+    "total_ms": 79.28291699988677,
+    "speedup": 2.7132642424842865,
+    "recall_at_1": 0.9974489808082581,
+    "max_rel_dist_error": 0.05391228199005127,
+    "patches_over_1pct_error": 2
+   },
+   {
+    "method": "FAISS HNSW, ef 32",
+    "build_s": 1.601171888999943,
+    "search_ms": 31.204555500039532,
+    "total_ms": 52.464615000076265,
+    "speedup": 3.758631155628015,
+    "recall_at_1": 0.9872449040412903,
+    "max_rel_dist_error": 0.12516780197620392,
+    "patches_over_1pct_error": 8
+   }
+  ]
+ }
+}

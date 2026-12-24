@@ -1,7 +1,7 @@
 """Gradio demo: upload a product image, get an anomaly heatmap and a verdict.
 
 Run locally:   python app.py
-On HF Spaces:  this file is the entry point; put checkpoints in models/.
+On HF Spaces:  this file is the entry point; checkpoints live in models/.
 """
 from __future__ import annotations
 
@@ -9,76 +9,88 @@ from functools import lru_cache
 from pathlib import Path
 
 import gradio as gr
-import numpy as np
 from PIL import Image
 
 from patchcore import PatchCore
-from patchcore.data import image_transform
-from patchcore.visualize import overlay
+from patchcore.inference import UnsupportedImage, analyze
+from patchcore.search import search_settings_from_env
 
-MODEL_DIR = Path("models")
-EXAMPLE_DIR = Path("assets/examples")
+ROOT = Path(__file__).resolve().parent
+MODEL_DIR = ROOT / "models"
+EXAMPLE_DIR = ROOT / "assets" / "examples"
+# Optional faster search, e.g. PATCHCORE_SEARCH=faiss-hnsw (set as a Space variable); validated at start-up.
+SEARCH, SEARCH_PARAMS = search_settings_from_env()
+
+DESCRIPTION = """
+# PatchCore — Industrial Anomaly Detection
+
+The model was trained **only on defect-free images** of each product. It flags the regions that look
+least like anything it has seen as normal — no defect was ever labelled, and the OK/DEFECT threshold
+was also set from defect-free images only (target false-alarm rate: 1 %).
+Choose the product category that matches your image, or click one of the examples.
+
+[Code on GitHub](https://github.com/eyyupkln/patchcore-anomaly) ·
+[Paper](https://arxiv.org/abs/2106.08265) ·
+Example images: [MVTec AD](https://www.mvtec.com/company/research/datasets/mvtec-ad) (CC BY-NC-SA 4.0)
+"""
 
 
 def available_categories() -> list[str]:
     return sorted(p.stem for p in MODEL_DIR.glob("*.pt"))
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=8)
 def get_model(category: str) -> PatchCore:
-    return PatchCore.load(MODEL_DIR / f"{category}.pt")
+    model = PatchCore.load(MODEL_DIR / f"{category}.pt", search=SEARCH, search_params=SEARCH_PARAMS)
+    model.prepare_search()
+    return model
 
 
-def run(image: Image.Image, category: str):
+def run(image: Image.Image | None, category: str | None):
     if image is None or not category:
         return None, "Upload an image and choose a category."
-    model = get_model(category)
-    cfg = model.config
-    tf = image_transform(cfg.image_size, cfg.crop_size)
-    x = tf(image.convert("RGB")).unsqueeze(0)
-
-    score, amap = model.predict(x)
-    score = float(score[0])
-    amap = amap[0].numpy()
-
-    # Show the same centre crop the model saw, so the heatmap lines up.
-    shown = image.convert("RGB").resize(
-        (round(image.width * cfg.image_size / min(image.size)), round(image.height * cfg.image_size / min(image.size)))
-    )
-    left = (shown.width - cfg.crop_size) // 2
-    top = (shown.height - cfg.crop_size) // 2
-    shown = np.array(shown.crop((left, top, left + cfg.crop_size, top + cfg.crop_size)))
-
-    heat = overlay(shown, amap, cfg.map_min, cfg.map_max)
-    if cfg.threshold is None:
-        verdict = f"Anomaly score: {score:.3f}  (run evaluate.py to calibrate a threshold)"
+    try:
+        result = analyze(get_model(category), image)
+    except UnsupportedImage as exc:
+        return None, f"This image cannot be analysed: {exc}."
+    threshold = get_model(category).config.threshold
+    if result.is_defect is None:
+        verdict = f"Anomaly score **{result.score:.3f}** (this model has no threshold — retrain it with train.py)"
     else:
-        label = "DEFECT" if score >= cfg.threshold else "OK"
-        verdict = f"**{label}** — score {score:.3f} (threshold {cfg.threshold:.3f})"
-    return Image.fromarray(heat).resize((448, 448), Image.BICUBIC), verdict
+        label = "🔴 DEFECT" if result.is_defect else "🟢 OK"
+        verdict = f"## {label}\nAnomaly score **{result.score:.3f}** · threshold {threshold:.3f}"
+        if not get_model(category).is_calibrated:
+            verdict += " (legacy threshold)"
+    verdict += f"\n\n<sub>Inference: {result.seconds * 1000:.0f} ms</sub>"
+    heat = Image.fromarray(result.heatmap).resize((448, 448), Image.Resampling.BICUBIC)
+    return heat, verdict
 
 
 def build_demo() -> gr.Blocks:
     cats = available_categories()
     with gr.Blocks(title="PatchCore Anomaly Detection") as demo:
-        gr.Markdown(
-            "# PatchCore — Industrial Anomaly Detection\n"
-            "Trained only on **defect-free** images. Red regions are the parts that look least like anything "
-            "the model has seen as normal."
-        )
+        gr.Markdown(DESCRIPTION)
         with gr.Row():
             with gr.Column():
                 inp = gr.Image(type="pil", label="Product image")
                 cat = gr.Dropdown(cats, value=cats[0] if cats else None, label="Category")
                 btn = gr.Button("Detect", variant="primary")
             with gr.Column():
-                out_img = gr.Image(label="Anomaly heatmap")
+                out_img = gr.Image(label="Anomaly heatmap (red = anomalous)")
                 out_txt = gr.Markdown()
         btn.click(run, [inp, cat], [out_img, out_txt])
 
-        examples = sorted(EXAMPLE_DIR.glob("*/*.png"))
+        # Only examples whose category has a model; others would fail when clicked.
+        examples = [p for p in sorted(EXAMPLE_DIR.glob("*/*.png")) if p.parent.name in cats]
         if examples:
-            gr.Examples([[str(p), p.parent.name] for p in examples], [inp, cat])
+            gr.Examples(
+                [[str(p), p.parent.name] for p in examples],
+                inputs=[inp, cat],
+                outputs=[out_img, out_txt],
+                fn=run,
+                run_on_click=True,
+                examples_per_page=12,
+            )
     return demo
 
 
