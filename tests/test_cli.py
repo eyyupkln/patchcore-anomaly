@@ -9,7 +9,7 @@ import sys
 import time
 
 import pytest
-from conftest import SIZE, run
+from conftest import SIZE, damaged_png, run
 from PIL import Image
 
 from patchcore import PatchCore
@@ -105,13 +105,18 @@ def test_analyze_single_non_square_image(fitted, fake_mvtec):
 
 
 # ------------------------------------------------------------------ regression tests (1.2 review)
-def test_predict_cli_exit_code_2_when_nothing_can_be_judged(fake_mvtec, trained, tmp_path):
-    broken = tmp_path / "in"
-    broken.mkdir()
-    (broken / "not_an_image.png").write_bytes(b"garbage")
-    proc = run("predict.py", "--model", str(trained / "widget.pt"), "--input", str(broken), "--out",
+def test_predict_cli_skips_a_damaged_file_and_exits_with_2(fake_mvtec, trained, tmp_path):
+    """It must neither stop the scan nor let the folder pass as "all OK"."""
+    images, good = tmp_path / "in", fake_mvtec / "widget" / "test" / "good" / "000.png"
+    images.mkdir()
+    shutil.copy(good, images / "a.png")
+    (images / "b.png").write_bytes(damaged_png(good))
+    shutil.copy(good, images / "c.png")
+    proc = run("predict.py", "--model", str(trained / "widget.pt"), "--input", str(images), "--out",
                str(tmp_path / "out"), "--device", "cpu")
-    assert proc.returncode == 2 and "1 skipped" in proc.stdout
+    assert proc.returncode == 2 and "1 skipped" in proc.stdout, proc.stderr
+    with open(tmp_path / "out" / "predictions.csv", encoding="utf-8") as f:
+        assert [r["verdict"] for r in csv.DictReader(f)] == ["OK", "SKIPPED", "OK"]
 
 
 @pytest.mark.parametrize("content", [None, b"not a checkpoint"])

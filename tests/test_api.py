@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import importlib
 import io
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from conftest import damaged_png
 from PIL import Image
 
 pytest.importorskip("fastapi")
@@ -70,8 +72,9 @@ def test_unknown_or_malicious_category_is_404(client, fake_mvtec, category):
     assert client.post(f"/predict/{category}", files={"file": ("x.png", img)}).status_code == 404
 
 
-def test_non_image_is_400(client):
-    assert client.post("/predict/widget", files={"file": ("x.png", b"not an image")}).status_code == 400
+def test_unreadable_image_is_400(client, fake_mvtec):
+    for data in (b"not an image", damaged_png(fake_mvtec / "widget" / "test" / "good" / "000.png")):
+        assert client.post("/predict/widget", files={"file": ("x.png", data)}).status_code == 400
 
 
 def test_upload_limit_is_413(client):
@@ -102,6 +105,23 @@ def test_listing_categories_does_not_load_the_models(client, monkeypatch):
     monkeypatch.setattr(api.PatchCore, "load", lambda *a, **k: pytest.fail("a model was loaded"))
     (info,) = client.get("/categories").json()
     assert info["backbone"] == "resnet18" and info["memory_bank_size"] == 360
+
+
+def test_parallel_first_requests_do_not_break_the_service(client, fake_mvtec):
+    """Two backbones traced at once left torch.nn.Module patched: every later request failed until a restart."""
+    import api
+    from patchcore.model import shared_backbone
+
+    img = png_bytes(fake_mvtec / "widget" / "test" / "good" / "000.png")
+
+    def score(_=None) -> float:
+        return client.post("/predict/widget", files={"file": ("x.png", img)}).json()["score"]
+
+    expected = score()
+    api.get_model.cache_clear()  # as after a restart
+    shared_backbone.cache_clear()
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(score, range(8))) == pytest.approx([expected] * 8, rel=1e-4)
 
 
 def test_16_bit_png_scores_like_its_8_bit_version(client, fake_mvtec):

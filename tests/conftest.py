@@ -47,6 +47,14 @@ def add_defect(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return img, mask
 
 
+def damaged_png(path: Path) -> bytes:
+    """The PNG with a wrong chunk length, as after a bad copy: it opens, but decoding it fails."""
+    data = bytearray(path.read_bytes())
+    i = data.index(b"IDAT") - 4
+    data[i:i + 4] = (int.from_bytes(data[i:i + 4], "big") // 2).to_bytes(4, "big")
+    return bytes(data)
+
+
 @pytest.fixture(scope="session")
 def fake_mvtec(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("mvtec")

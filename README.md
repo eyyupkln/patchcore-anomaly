@@ -157,7 +157,7 @@ What a number means depends on what it was allowed to see, so here is exactly th
 ## Using a trained model
 
 **Scan a folder** — one CSV row per image, optional heatmaps; the exit code is 0 when every part is OK, 1 when
-a defect was found and 2 when there is no verdict (an error, or nothing to analyse):
+a defect was found and 2 when a verdict is missing (a damaged image, an error, or nothing to analyse):
 
 ```bash
 python predict.py --model models/bottle.pt --input incoming/ --out predictions/ --heatmaps
@@ -166,7 +166,9 @@ python predict.py --model models/bottle.pt --input incoming/ --search faiss-hnsw
 
 **REST API** — FastAPI with interactive docs at `/docs`; rejects oversized uploads and images with too
 many pixels or an extreme aspect ratio, and accepts 8- or 16-bit, grey or colour images (EXIF orientation
-applied). All categories share one backbone, so each further one costs only its memory bank:
+applied). All categories share one backbone, so each further one costs only its memory bank. Images are analysed
+one at a time, since PyTorch already uses every core for a single one. There is no authentication, so keep the
+service inside your own network:
 
 ```bash
 pip install -e ".[serve]"
@@ -273,7 +275,7 @@ dataset on Colab, runs the benchmark and all studies on a free T4 GPU and builds
 ## Tests and code quality
 
 ```bash
-pytest -q        # 104 tests, about two minutes on CPU
+pytest -q        # 105 tests, about two minutes on CPU
 ruff check .
 ```
 
@@ -281,7 +283,7 @@ The tests build a tiny synthetic "MVTec" category on the fly (striped texture + 
 needs neither the dataset nor a GPU. They cover the model (including naive re-implementations of Eq. 7 and
 of the published feature pipeline), threshold calibration, metrics (AUPRO against a slow reference,
 bootstrap), image corruptions and their resolution, 16-bit and EXIF inputs, every CLI end to end, the REST
-API (including path traversal, upload-size, pixel-count and aspect-ratio limits), ONNX parity, FAISS search
+API (including path traversal, parallel requests, damaged files and size limits), ONNX parity, FAISS search
 (exactness, recall, index rebuilds, parameter validation, calibration always exact), the figure script on
 partial results and the notebook's Python. CI runs ruff, the tests on Linux (Python 3.11 and 3.13) and
 Windows, and builds the Docker image and calls every endpoint inside the running container.

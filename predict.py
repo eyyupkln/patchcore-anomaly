@@ -4,9 +4,9 @@
     python predict.py --model models/bottle.pt --input part_0042.png --heatmaps
 
 Writes <out>/predictions.csv with: file, score, threshold, verdict, inference_ms.
-Exit code: 0 when every analysed image is OK, 1 when at least one DEFECT was found,
-2 when no verdict was possible (no readable image, a model without threshold, or any error),
-so the command can gate a script or a CI job.
+Exit code: 0 when every image is OK, 1 when at least one DEFECT was found, 2 when a verdict is
+missing (a skipped image, no image at all, a model without threshold, or any error), so the
+command can gate a script or a CI job.
 """
 from __future__ import annotations
 
@@ -84,17 +84,18 @@ def main() -> int:
         writer = csv.writer(f)
         writer.writerow(["file", "score", "threshold", "verdict", "inference_ms"])
         for path in images:
+            rel = path.relative_to(src) if src.is_dir() else Path(path.name)
             try:
                 with Image.open(path) as image:  # closed right away (Windows locks open files)
                     result = analyze(model, image)
             except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
                 skipped += 1
                 print(f"skipping {path}: {exc}", file=sys.stderr)
+                writer.writerow([rel.as_posix(), "", "", "SKIPPED", ""])
                 continue
             analysed += 1
             verdict = "" if result.is_defect is None else ("DEFECT" if result.is_defect else "OK")
             n_defect += verdict == "DEFECT"
-            rel = path.relative_to(src) if src.is_dir() else Path(path.name)
             writer.writerow([rel.as_posix(), f"{result.score:.5f}", "" if threshold is None else f"{threshold:.5f}",
                              verdict, f"{1000 * result.seconds:.1f}"])
             if args.heatmaps:
@@ -107,9 +108,9 @@ def main() -> int:
 
     print(f"\n{analysed} images analysed, {skipped} skipped, {n_defect} flagged as DEFECT "
           f"-> {out / 'predictions.csv'}")
-    if analysed == 0 or threshold is None:
-        return 2
-    return 1 if n_defect else 0
+    if n_defect:
+        return 1
+    return 2 if skipped or threshold is None else 0  # a part nobody looked at is not "OK"
 
 
 if __name__ == "__main__":

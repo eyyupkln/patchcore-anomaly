@@ -56,6 +56,13 @@
 - API: `GET /categories` loaded every model to read its settings (14 s per call with 15 categories, until the
   process ran out of memory); it now reads only the metadata. All models share one frozen backbone, so a
   further category costs 64 MB instead of about 190 MB and loads in 0.03 s instead of 1 s.
+- API: several requests at once right after a start broke the service for good, because the backbone was
+  prepared in parallel and `torch.fx` patches `torch.nn.Module` while it does that: every later request failed
+  with a 500 until a restart. Models are now loaded and run by one request at a time. This also bounds the
+  memory (60 parallel requests used to exhaust 8 GB), and `/health` answers at once even then.
+- API and `predict.py`: a damaged file whose header is intact (a broken PNG chunk, a broken EXIF block) caused a
+  500, and ended a folder scan before the remaining images were analysed. The API now answers 400; `predict.py`
+  marks the file as SKIPPED in the CSV, goes on, and exits with 2 instead of reporting "all OK".
 - API and demo: images with an extreme aspect ratio are rejected; scaling the short side of a 1 KB,
   60000 × 4 px file to 256 px would have allocated 2.7 GB.
 - API: images with too many pixels (decompression bombs) are rejected with 413 instead of a 500.
@@ -77,7 +84,7 @@
 **Engineering**
 - Channel reduction written as an exact matrix form of adaptive average pooling (ONNX-exportable,
   bit-identical results on existing checkpoints).
-- Test suite split by area and grown from 17 to 104 tests (calibration, perturbations, CLI tools,
+- Test suite split by area and grown from 17 to 105 tests (calibration, perturbations, CLI tools,
   API, ONNX parity, FAISS search, reference checks for Eq. 7 and AUPRO, regression tests for every fix).
 - CI builds the Docker image and calls every API endpoint inside the container.
 

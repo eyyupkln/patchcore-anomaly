@@ -19,7 +19,7 @@ MAX_ASPECT_RATIO = 20
 
 
 class UnsupportedImage(ValueError):
-    """The image can be read but not analysed."""
+    """The image is damaged, or cannot be analysed."""
 
 
 @dataclass
@@ -37,9 +37,13 @@ def analyze(model: PatchCore, image: Image.Image) -> Analysis:
     if max(image.size) > MAX_ASPECT_RATIO * min(image.size):
         raise UnsupportedImage(f"the image is {image.width} x {image.height} px; its longer side may be at most "
                                f"{MAX_ASPECT_RATIO} times the shorter one")
+    try:
+        # EXIF orientation and 16-bit / float images are handled like in the training data loader.
+        rgb = to_rgb(image)  # also decodes the file, if that has not happened yet
+    except Exception as exc:  # damaged files make Pillow raise almost any type, e.g. SyntaxError or struct.error
+        raise UnsupportedImage(f"the image file is damaged ({exc})") from exc
     # Same geometry as training (resize shorter side, centre crop), so the map lines up with the pixels.
-    # to_rgb handles EXIF orientation and 16-bit / float images like the training data loader does.
-    cropped = T.Compose([T.Resize(cfg.image_size), T.CenterCrop(cfg.crop_size)])(to_rgb(image))
+    cropped = T.Compose([T.Resize(cfg.image_size), T.CenterCrop(cfg.crop_size)])(rgb)
     x = T.Compose([T.ToTensor(), T.Normalize(IMAGENET_MEAN, IMAGENET_STD)])(cropped).unsqueeze(0)
 
     start = time.perf_counter()

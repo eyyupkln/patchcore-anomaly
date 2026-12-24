@@ -17,13 +17,14 @@ from __future__ import annotations
 import base64
 import io
 import os
+import threading
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import Annotated
 
 import torch
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 from pydantic import BaseModel
 
 from patchcore import PatchCore, __version__
@@ -38,6 +39,11 @@ MAX_PIXELS = int(float(os.environ.get("PATCHCORE_MAX_MEGAPIXELS", "40")) * 1_000
 # Nearest-neighbour search, e.g. PATCHCORE_SEARCH=faiss-hnsw PATCHCORE_SEARCH_PARAMS="ef_search=64".
 # Validated here, so a wrong setting stops the service at start-up.
 SEARCH, SEARCH_PARAMS = search_settings_from_env()
+# Only one request at a time loads or runs a model. Building a backbone is not thread-safe: torch.fx patches
+# torch.nn.Module while it traces the network, and overlapping first requests left every later one failing until
+# a restart. The lock costs little, since PyTorch already uses every core for one image: with 8 parallel clients
+# throughput was about 10 % lower, and the service needed less memory.
+MODEL_LOCK = threading.Lock()
 
 app = FastAPI(
     title="PatchCore anomaly detection",
@@ -93,15 +99,14 @@ def get_info(category: str) -> CategoryInfo:
                         calibration=cfg.calibration)
 
 
-def require(category: str) -> PatchCore:
+def require(category: str) -> None:
     # Only names that exist as files are accepted, so the path can never leave MODEL_DIR.
     if category not in available():
         raise HTTPException(404, f"unknown category {category!r}; available: {available()}")
-    return get_model(category)
 
 
 @app.get("/health", response_model=Health)
-def health() -> Health:
+async def health() -> Health:  # async: answered at once, even while every worker thread waits for the model
     device = "cuda" if torch.cuda.is_available() else "cpu"
     return Health(status="ok", version=__version__, device=device, search=SEARCH, categories=available())
 
@@ -117,22 +122,26 @@ def predict(
     file: Annotated[UploadFile, File(description="image of one part")],
     heatmap: Annotated[bool, Query(description="include a PNG heatmap overlay (base64)")] = False,
 ) -> PredictionOut:
-    model = require(category)
+    require(category)
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, f"image larger than {MAX_UPLOAD_BYTES // 2**20} MB")
     try:
         image = Image.open(io.BytesIO(data))  # reads the header only
-        if image.width * image.height > MAX_PIXELS:
-            raise HTTPException(413, f"image has more than {MAX_PIXELS / 1e6:g} megapixels")
-        image.load()
+        too_large = image.width * image.height > MAX_PIXELS
+        if not too_large:
+            image.load()
     except Image.DecompressionBombError as exc:
         raise HTTPException(413, "image has too many pixels") from exc
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+    except Exception as exc:  # damaged files make Pillow raise almost any type, e.g. SyntaxError or RuntimeError
         raise HTTPException(400, "file is not a readable image") from exc
+    if too_large:
+        raise HTTPException(413, f"image has more than {MAX_PIXELS / 1e6:g} megapixels")
 
     try:
-        result = analyze(model, image)
+        with MODEL_LOCK:
+            model = get_model(category)
+            result = analyze(model, image)
     except UnsupportedImage as exc:
         raise HTTPException(400, str(exc)) from exc
     encoded = None
