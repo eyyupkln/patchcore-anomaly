@@ -1,99 +1,90 @@
 # Changelog
 
+## 1.3.0
+
+**New**
+- Web page (`docs/`, for GitHub Pages): inspect parts live in the browser, draw a defect, change focus and light, see which
+  remembered patch every spot is compared with, and go through the results of all 15 products. Backbone, search and
+  scoring run as one ONNX graph, exported with `scripts/export_web.py`; the scores agree with those of `evaluate.py` to
+  about 0.1 %. Products without a live model show the recorded verdicts of the full one.
+- `uvicorn api:app` serves the same page with the full models of the folder `models/`, also with those of your own products.
+- `notebooks/live_models_on_colab.ipynb` trains small models of all 15 products for the page in about half an hour.
+- Drift warning: `predict.py`, the API and the web page report when nearly the whole picture looks unfamiliar (median
+  patch distance above the 99th percentile of the held-out normal images). That points to the camera, the weak spot
+  found in the 1.2 robustness study. Scores and verdicts stay the same.
+- Pictures with too few pixels: enlarged, they are soft everywhere, so nearly every good part was rejected. With
+  `relative=true` the API judges only what stands out from the rest of the picture. Of 45 good parts shrunk to 90 px, 17
+  are rejected instead of 42; 44 of 45 clear defects are caught.
+- `train.py --full-image` inspects the whole picture. The paper's central crop sees 77 % of a square picture but only
+  43 % of a 16:9 one, and a defect outside it can never be found.
+- Results are drawn on the photo in its own colours, with a line around the detected area, instead of under a rainbow
+  heatmap that hid the defect.
+- `scripts/prepare_hazelnut.py` downloads a small open dataset (6 MB), enough to try the whole project in a few minutes
+  without registration or a GPU.
+- `evaluate.py` writes the score of every test image into its result file, so that others can check the numbers.
+
+**Changed**
+- `results/` holds the published numbers, one file per study, and `python scripts/make_figures.py` rebuilds the charts and
+  tables of the README from them. `evaluate.py` writes to `runs/` now.
+- The coreset selection is 5 times faster on a CPU and never picks a patch twice when many are identical, as in an empty
+  background. Training holds the features in memory once instead of twice.
+- The package no longer needs matplotlib; only the script for the README charts does.
+- Shorter test suite: 33 tests instead of 105.
+
+**Fixed** (none of this affects the published results)
+- `evaluate.py --num-neighbors` judged the new scores by a threshold that was calibrated on other ones.
+- Impossible settings, e.g. `--calibration-quantile 99`, are rejected at once instead of after minutes, or never.
+- Only `train/good` is learned. Pictures in other folders of `train/` used to be added to the memory bank.
+- `predict.py` stopped halfway at a file name with letters that the Windows code page lacks.
+- Training pictures may be JPG, BMP, TIFF or WebP, not only PNG.
+
+**Removed**
+- The Gradio demo and its deployment to Hugging Face. The web page does the same in any browser, and Gradio Spaces need a
+  paid plan by now.
+- `requirements.txt`: it repeated the dependencies of `pyproject.toml`.
+
+Checkpoints of older versions keep working; they give no drift warning until they are trained again.
+
 ## 1.2.0
 
+**Results** (full MVTec AD run on a Colab T4)
+- 98.9 % image AUROC, 98.1 % pixel AUROC and 92.6 % AUPRO (1.0: 98.7 % and 97.9 %; the paper: 99.0 %, 98.1 % and
+  93.5 %). At the threshold calibrated without defects: 89.1 % of the defects caught, 4.7 % false alarms.
+- What did not work as hoped is documented as well: re-weighting (Eq. 7) brings nothing here, the 1 % false-alarm
+  target is missed on carpet and leather, and a slight blur, noise or JPEG compression breaks the threshold.
+
 **Honest evaluation**
-- The OK/DEFECT threshold is calibrated on the *normal training images only*: 5-fold out-of-fold
-  scoring, threshold at the 99th percentile (target false-alarm rate 1 %). No test image and no
-  defect is used to build or tune a model.
-- `evaluate.py` no longer writes anything into the checkpoint. It reports recall, false-alarm rate,
-  precision and F1 at the calibrated threshold, keeps F1-max only as a clearly labelled oracle, and adds
-  95 % stratified-bootstrap confidence intervals for the image AUROC.
-- Heatmap colour range is also derived from training data.
+- The OK/DEFECT threshold is calibrated on the *normal training images only* (5-fold, out-of-fold, 99th percentile). No
+  test image and no defect is used to build or tune a model, and `evaluate.py` no longer changes the checkpoint.
+- Recall, false-alarm rate, precision and F1 at that threshold, and 95 % bootstrap confidence intervals for the image
+  AUROC. F1-max stays only as a clearly labelled oracle.
 
 **Closer to the published method**
-- layer2 and layer3 now contribute 512 dimensions each, as in the authors' code. Up to 1.1 the concatenated
-  layers were pooled together, which left layer2 with a third of the vector; a likely reason for the lower
-  scores on pill, screw and capsule. `--aggregation concat` restores the old features, old checkpoints keep
-  using them, and the notebook compares both on all categories.
+- layer2 and layer3 contribute 512 dimensions each, as in the authors' code. Before, layer2 was left with a third of the
+  vector. AUPRO rises by 1.7 points and image AUROC by 0.24 (screw: 96.0 to 98.3).
 
-**New studies** (run by the Colab notebook)
-- Data efficiency: training on 1, 5, 10, 25 and 50 normal images (`train.py --max-train-images`).
-- Robustness: brightness, blur, sensor noise, misalignment and JPEG compression at two strengths
-  (`evaluate.py --perturb KIND --level L`), with model and threshold unchanged.
+**New studies**
+- Data efficiency with 1 to 50 normal images, and robustness to brightness, blur, noise, rotation and JPEG compression.
 
 **Using the model**
-- `predict.py`: scan an image or a folder, write a CSV (+ optional heatmaps); exit code 1 if a defect is found.
-- `api.py`: FastAPI service (`/health`, `/categories`, `/predict/{category}`) with upload limits and
-  input validation; `Dockerfile` (CPU, non-root user, health check).
-- `patchcore/export.py`: ONNX export of the feature extractor and an ONNX Runtime predictor
-  (scores match PyTorch to ~1e-6 relative); `scripts/benchmark_cpu.py` measures CPU latency.
+- `predict.py` scans a folder and writes a CSV; `api.py` is a FastAPI service with upload limits and a Docker image.
+- ONNX export of the feature extractor and an ONNX Runtime predictor.
+- Faster CPU search with FAISS (`--search faiss-ivf`). On all of MVTec AD only IVF keeps the accuracy, HNSW does not.
 
-**Faster CPU search**
-- `patchcore/search.py`: pluggable nearest-neighbour search — exact (default), FAISS flat, IVF and HNSW —
-  selectable with `--search` / `--search-param` (evaluate.py, predict.py) or `PATCHCORE_SEARCH`
-  (API, demo, Docker). Threshold calibration always uses exact search.
-- Search parameters are validated: a misspelt name (`ef=64` for `ef_search=64`), a parameter of another
-  method or a non-positive value is a usage error, and the API and demo refuse to start, instead of the
-  setting being ignored while still being recorded in the results.
-- Measured on a real memory bank with the worst-case distance error, not only mean recall, because the
-  image score is a maximum over patches: the defaults (IVF nprobe 12, HNSW ef 128) are lossless there
-  and about 2× faster; faster settings and their cost are documented in `results/benchmark_cpu.md`.
-- The notebook measures the accuracy of three search settings on MVTec AD (step 9).
-
-**Fixed during the 1.2 code review**
-- Robustness corruptions were applied at the native image resolution (700-1024 px) and then mostly
-  averaged away by the resize to 256 px (a 2 px blur reached the model ~10x weaker); they are now
-  applied at the model's input resolution.
-- 16-bit images were clipped to white and float images truncated to black by Pillow's RGB conversion;
-  they are now rescaled. EXIF orientation is applied, so phone photos are not processed sideways.
-- A defective test image without a ground-truth mask is now an error instead of silently counting as
-  defect-free in the pixel metrics.
-- Threshold calibration always runs exactly the configured number of folds (`torch.chunk` could
-  return fewer).
-- Latency: `ms / image` included the one-time warm-up of the process (an estimated 1.3 s on the T4, about half
-  of the 1.0 values, which were therefore removed from the README). A first, untimed batch now absorbs it.
-- API: `GET /categories` loaded every model to read its settings (14 s per call with 15 categories, until the
-  process ran out of memory); it now reads only the metadata. All models share one frozen backbone, so a
-  further category costs 64 MB instead of about 190 MB and loads in 0.03 s instead of 1 s.
-- API: several requests at once right after a start broke the service for good, because the backbone was
-  prepared in parallel and `torch.fx` patches `torch.nn.Module` while it does that: every later request failed
-  with a 500 until a restart. Models are now loaded and run by one request at a time. This also bounds the
-  memory (60 parallel requests used to exhaust 8 GB), and `/health` answers at once even then.
-- API and `predict.py`: a damaged file whose header is intact (a broken PNG chunk, a broken EXIF block) caused a
-  500, and ended a folder scan before the remaining images were analysed. The API now answers 400; `predict.py`
-  marks the file as SKIPPED in the CSV, goes on, and exits with 2 instead of reporting "all OK".
-- API and demo: images with an extreme aspect ratio are rejected; scaling the short side of a 1 KB,
-  60000 × 4 px file to 256 px would have allocated 2.7 GB.
-- API: images with too many pixels (decompression bombs) are rejected with 413 instead of a 500.
-- `predict.py`: exit code 2 when no verdict is possible (nothing readable, or no threshold) instead of
-  reporting "all OK"; empty threshold column instead of "None"; files are closed (Windows).
-- `predict.py`: errors exit with 2, not with Python's default 1, which here means "defect found"; with `--out`
-  inside `--input` a second run no longer analyses the heatmaps of the first one (and reports them as
-  defects); `part.jpg` and `part.png` no longer overwrite each other's heatmap.
-- Windows: text files are read and written as UTF-8. With a Turkish code page `make_figures.py` and
-  `deploy_space.py` crashed on characters it lacks.
-- Demo: examples whose category has no model are hidden.
-- Packaging: SPDX license field (the table form stops working with setuptools in February 2027);
-  Python 3.11+ (3.10 is end-of-life); Docker image includes the ImageNet weights; ruff pinned in CI.
-- CI: actions that run on Node 24 (GitHub removed Node 20 from its runners in September 2026) and a Windows job.
-- Colab notebook: download and extraction are atomic, so an interrupted session can no longer leave a
-  truncated archive or a half-extracted dataset that later runs would silently use.
-- Figure script tolerates partially finished studies.
-
-**Engineering**
-- Channel reduction written as an exact matrix form of adaptive average pooling (ONNX-exportable,
-  bit-identical results on existing checkpoints).
-- Test suite split by area and grown from 17 to 105 tests (calibration, perturbations, CLI tools,
-  API, ONNX parity, FAISS search, reference checks for Eq. 7 and AUPRO, regression tests for every fix).
-- CI builds the Docker image and calls every API endpoint inside the container.
+**Fixed**
+- Robustness corruptions were applied before the resize to 256 px, which averaged most of them away.
+- 16-bit images were clipped to white, float images were truncated to black, and phone photos were read sideways.
+- `ms / image` included the warm-up of the process, about half of the 1.0 values.
+- API: listing the categories loaded every model, and several requests at once right after a start broke the service
+  until a restart. All models share one backbone now, so a further product costs 64 MB instead of about 190 MB.
+- Damaged, huge or extremely long pictures are refused, or skipped and reported, instead of ending in a crash.
+- `predict.py` exits with 2 when a verdict is missing, and never with "all OK" or "defect found" by mistake.
+- A defective test image without a ground-truth mask is an error instead of silently counting as defect-free.
 
 ## 1.1.0
 
 - Image-score re-weighting from the paper (Eq. 7), AUPRO metric, success and failure panels.
-- `patchcore/inference.py`, safe checkpoint loading (`weights_only=True`), backward compatibility
-  with 1.0 checkpoints.
-- `pyproject.toml`, ruff, CI on Python 3.10 and 3.12, README figures, Hugging Face Space deployment.
+- Safe checkpoint loading (`weights_only=True`), `pyproject.toml`, ruff, README figures.
 
 ## 1.0.0
 
