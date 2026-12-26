@@ -13,7 +13,7 @@ choose its OK/DEFECT threshold. Benchmarked on all 15 categories of
 [MVTec AD](https://www.mvtec.com/company/research/datasets/mvtec-ad), and packaged as a CLI, a REST
 API with a Docker image, an ONNX export, and a web page that runs the model in the browser.
 
-<p align="center"><a href="https://eyyupkln.github.io/patchcore-anomaly/"><img src="assets/page.jpg" width="820" alt="The web page: parts to inspect, the photo with the detected area, the verdict and the scores of the good parts"></a></p>
+<p align="center"><a href="https://eyyupkln.github.io/patchcore-anomaly/"><img src="assets/page.jpg" width="820" alt="The web page: metal nuts to inspect, one of them with the detected defect outlined in red, and the verdict: reject"></a></p>
 
 **[Try it in your browser](https://eyyupkln.github.io/patchcore-anomaly/)**: draw a scratch on a good part and see whether
 the model finds it, change focus and light until it fails, look up which remembered patch every spot is compared with, and
@@ -33,14 +33,15 @@ objects (bottles, screws, transistors) and textures (carpet, wood, tile).
 ## How it works
 
 ```
-normal images ──► WideResNet-50 (layer2 + layer3) ──► 3×3 local aggregation ──► patch features
-                                                                                     │
-                                                              greedy coreset (10%) ◄─┘
-                                                                     │
-                                                               memory bank ──► out-of-fold scores of the
-                                                                     │          normal images ──► threshold
-test image ──► same features ──► nearest-neighbour distance to memory bank ──► anomaly map
-                                                                     └──► max + re-weighting ──► image score ──► OK / DEFECT
+Training, only with good parts
+  picture ──► WideResNet-50 (layer2 + layer3) ──► patch features
+  features ──► greedy coreset keeps 10 % ──► memory bank
+  held-out pictures ──► their scores ──► threshold
+
+Inspection
+  picture ──► distance of each patch to its nearest memory entry
+  distances ──► anomaly map: where is the defect?
+  distances ──► maximum, re-weighted ──► score ──► OK / DEFECT
 ```
 
 | Step | File |
@@ -329,9 +330,9 @@ service inside your own network:
 
 ```bash
 pip install -e ".[serve]"
-uvicorn api:app --port 8000        # http://localhost:8000 opens the web page with the full models of the folder models/
+uvicorn api:app --port 8000        # web page at http://localhost:8000, with the models in models/
 curl -F "file=@part.png" "localhost:8000/predict/bottle?heatmap=true"
-# response fields: category, score, raw_score, threshold, is_defect, drift_warning, inference_ms, heatmap_png_base64
+# {"score": 2.82, "threshold": 1.42, "is_defect": true, "drift_warning": false, ...}
 ```
 
 **Docker** — CPU image with the ImageNet weights baked in (no download at start-up, works offline),
@@ -445,7 +446,7 @@ container.
 ## Project structure
 
 ```
-patchcore/            library: model, coreset, search, data, perturb, metrics, inference, export, visualisation
+patchcore/            library: model, coreset, search, data, metrics, inference, export, drawing
 train.py              memory bank + threshold calibration
 evaluate.py           metrics, operating point, confidence intervals, success/failure panels
 predict.py            batch inference on a folder -> CSV
@@ -492,8 +493,7 @@ tests/                pytest suite on synthetic data
 Code: MIT. The MVTec AD dataset is **not** included; it is released under CC BY-NC-SA 4.0.
 The pictures in `assets/`, `results/` and `docs/`, and the memory banks in `docs/model/`, are derived from MVTec AD and are
 shared under the same CC BY-NC-SA 4.0 terms (non-commercial use, attribution to MVTec Software GmbH). The exception are the
-hazelnut kernels on the web page and in its screenshots: these pictures, resized, and the memory bank made from them come
-from the `hazelnut_toy` dataset of [anomalib](https://github.com/open-edge-platform/anomalib), CC BY-SA 4.0.
-`docs/model/model.onnx` contains the ResNet-18
-weights of torchvision (BSD 3-Clause). The typeface Barlow is licensed under the
+hazelnut kernels on the web page: these pictures, resized, and the memory bank made from them come from the `hazelnut_toy`
+dataset of [anomalib](https://github.com/open-edge-platform/anomalib), CC BY-SA 4.0. `docs/model/model.onnx` contains the
+ResNet-18 weights of torchvision (BSD 3-Clause). The typeface Barlow is licensed under the
 [SIL Open Font License](docs/fonts/OFL.txt).
