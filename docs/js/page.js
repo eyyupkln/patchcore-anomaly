@@ -3,8 +3,8 @@
 
 const $ = (id) => document.getElementById(id);
 
-/** "metal_nut" -> "metal nut" and "Metal nut" */
-const words = (name) => name.replaceAll("_", " ");
+/** "metal_nut" -> "metal nut" and "Metal nut". "Contamination" is wider than its picture, so it may break. */
+const words = (name) => name.replaceAll("_", " ").replace("tamination", "tami\u00adnation");
 const title = (name) => name[0].toUpperCase() + words(name.slice(1));
 
 /** element("button", { type: "button" }, "Open") */
