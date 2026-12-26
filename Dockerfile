@@ -2,7 +2,7 @@
 #
 #   docker build -t patchcore-api .
 #   docker run -p 8000:8000 -v "$PWD/models:/models:ro" patchcore-api
-#   docker run ... -e PATCHCORE_SEARCH=faiss-hnsw patchcore-api     # faster CPU search
+#   docker run ... -e PATCHCORE_SEARCH=faiss-ivf patchcore-api      # faster CPU search
 #   open http://localhost:8000/docs
 FROM python:3.11-slim
 

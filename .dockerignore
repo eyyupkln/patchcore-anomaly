@@ -12,8 +12,10 @@ data
 models
 results
 assets
+docs
 notebooks
 tests
 scripts
-patchcore_results
+runs
 predictions
+patchcore_results*

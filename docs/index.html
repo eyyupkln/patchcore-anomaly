@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PatchCore anomaly detection: live inspection and results</title>
+  <meta name="description" content="Visual inspection that learns from good parts only: a from-scratch PatchCore that runs in your browser, with results on all 15 products of MVTec AD.">
+  <meta property="og:title" content="PatchCore anomaly detection">
+  <meta property="og:description" content="Visual inspection that learns from good parts only. Try the model in your browser and see its results on 15 products.">
+  <meta property="og:image" content="https://eyyupkln.github.io/patchcore-anomaly/preview.jpg">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b2733'/%3E%3Cpath d='M7 7h7v7H7zM18 7h7v7h-7zM7 18h7v7H7z' fill='%23dfe5ea'/%3E%3Cpath d='M18 18h7v7h-7z' fill='%23e0262f'/%3E%3C/svg%3E">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/barlow-latin-400-normal.woff2">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/barlow-latin-600-normal.woff2">
+  <link rel="stylesheet" href="style.css">
+  <!-- ONNX Runtime Web runs the model. Its larger part is fetched ahead, so that it is there when the model arrives. -->
+  <link rel="prefetch" as="fetch" crossorigin="anonymous" href="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm">
+  <script defer crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"
+          integrity="sha384-tNxIwEqSlcdvKtUte98AsccPbDKM958LBXB/+3BLS42TTihXHKTWgdqPqXI/lot8"></script>
+  <!-- Plain scripts, in the order in which they build on each other. Modules would not run everywhere: Python's web server
+       on Windows can announce .js and .mjs files as text, and browsers refuse modules that arrive as text. -->
+  <script defer src="js/page.js"></script>
+  <script defer src="js/picture.js"></script>
+  <script defer src="js/model.js"></script>
+  <script defer src="js/draw.js"></script>
+  <script defer src="js/explanation.js"></script>
+  <script defer src="js/pen.js"></script>
+  <script defer src="js/inspection.js"></script>
+  <script defer src="js/results.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M3 3h12v12H3zM17 3h12v12H17zM3 17h12v12H3z"/><path class="odd" d="M17 17h12v12H17z"/></svg>
+        PatchCore anomaly detection</a>
+      <nav aria-label="Sections">
+        <a href="#inspection">Inspection</a>
+        <a href="#results">Results</a>
+        <a href="#limits">Limits</a>
+        <a class="code" href="https://github.com/eyyupkln/patchcore-anomaly">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="wrap intro">
+      <div>
+        <h1>Visual inspection that learns from good parts only</h1>
+        <p>Defects are rare, and no two look alike. So this model never sees one: it remembers what good parts look like
+          and marks whatever is far from that memory. The method is PatchCore
+          (<a href="https://arxiv.org/abs/2106.08265">Roth et al., 2022</a>), written here from scratch in PyTorch.</p>
+      </div>
+      <table class="benchmark">
+        <caption>Mean over the 15 products of MVTec AD</caption>
+        <thead><tr><td></td><th scope="col">This project</th><th scope="col">Paper</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Is a part defective? <span>Image AUROC</span></th><td>98.9&nbsp;%</td><td>99.0&nbsp;%</td></tr>
+          <tr><th scope="row">Where is the defect? <span>Pixel AUROC</span></th><td>98.1&nbsp;%</td><td>98.1&nbsp;%</td></tr>
+          <tr><th scope="row">Where, if small defects count as much? <span>AUPRO</span></th><td>92.6&nbsp;%</td><td>93.5&nbsp;%</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="wrap" id="inspection" aria-labelledby="inspection-title">
+      <div class="heading">
+        <h2 id="inspection-title">Inspect a part</h2>
+        <p>Choose a part, draw a defect on it yourself, or open a picture.
+          <span id="where">The model runs in this browser tab, so pictures stay on your computer.</span></p>
+        <p id="legend" hidden>Products with a <i class="dot"></i> dot have a live model. The others show recorded results of the
+          full model.</p>
+      </div>
+
+      <div class="station">
+        <div class="station-top">
+          <div id="products" role="group" aria-label="Product"></div>
+          <p id="model-facts"></p>
+        </div>
+
+        <div class="bench">
+          <div class="tray">
+            <h3>Parts</h3>
+            <div id="parts" role="group" aria-label="Part"></div>
+            <p id="tray-result" aria-live="polite"></p>
+            <button type="button" id="open" class="plain" disabled>Open a picture</button>
+            <p class="hint" id="hint">For a useful verdict, the part must be photographed like those above, sharp and
+              with at least 256 pixels per side.</p>
+            <p id="open-message" role="alert"></p>
+            <input type="file" id="file" accept="image/*" hidden>
+          </div>
+
+          <div class="viewer">
+            <div id="stage" tabindex="0" role="group" aria-label="Picture of the part. Use the arrow keys to look at another spot.">
+              <canvas id="picture" role="img" aria-label="Picture of the part"></canvas>
+              <i id="marker" hidden></i>
+            </div>
+            <div class="layers">
+              <label><input type="checkbox" id="layer-glow" checked> <i class="swatch glow"></i>Heatmap</label>
+              <label><input type="checkbox" id="layer-line" checked> <i class="swatch line"></i>Detected area</label>
+              <label><input type="checkbox" id="layer-truth"> <i class="swatch truth"></i>True defect</label>
+            </div>
+            <div class="pen">
+              <button type="button" id="draw" class="plain" aria-pressed="false" disabled>Draw a defect</button>
+              <div id="inks" hidden>
+                <input type="radio" name="ink" value="#1d1d22" aria-label="Black ink" checked>
+                <input type="radio" name="ink" value="#1f3fa8" aria-label="Blue ink">
+                <input type="radio" name="ink" value="#b3202c" aria-label="Red ink">
+                <input type="radio" name="ink" value="#f4efe2" aria-label="White ink">
+                <button type="button" id="undo" class="plain" disabled>Undo</button>
+                <p>Now draw on the picture.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="decision">
+            <div id="verdict" aria-live="polite">
+              <h3 id="verdict-title">Loading the model</h3>
+              <p id="verdict-text"></p>
+              <progress id="progress" max="1" value="0" aria-label="Loading the model"></progress>
+            </div>
+            <figure class="scores" id="scores">
+              <div id="score-chart" role="img"></div>
+              <figcaption id="score-caption"></figcaption>
+            </figure>
+            <dl id="facts"></dl>
+          </div>
+
+          <fieldset id="camera" class="camera" disabled>
+            <legend>Change the camera</legend>
+            <p><label for="blur">Out of focus</label><output for="blur" id="blur-value"></output></p>
+            <input type="range" id="blur" min="0" max="2" step="0.1" value="0">
+            <p><label for="light">Light</label><output for="light" id="light-value"></output></p>
+            <input type="range" id="light" min="0.5" max="1.5" step="0.05" value="1">
+            <button type="button" id="reset" class="plain">Reset</button>
+          </fieldset>
+        </div>
+
+        <div class="explanation" id="explanation">
+          <div class="explanation-top">
+            <h3>How the model got there</h3>
+            <p>Point at the picture to look at any other spot.</p>
+          </div>
+          <ol>
+            <li>
+              <p id="step-patches"></p>
+              <canvas id="patches" role="img" aria-label="The picture cut into patches"></canvas>
+            </li>
+            <li>
+              <p id="step-memory"></p>
+              <canvas id="memory" role="img" aria-label="All remembered patches; the most similar one is framed"></canvas>
+            </li>
+            <li>
+              <p>The most similar one tells how unusual the patch is</p>
+              <figure><canvas id="this-patch" role="img" aria-label="Patch of this part"></canvas><figcaption>This part</figcaption></figure>
+              <figure><canvas id="closest-patch" role="img" aria-label="Most similar remembered patch"></canvas>
+                <figcaption>Most similar in memory, <span id="closest-from"></span></figcaption></figure>
+              <p id="distance"></p>
+            </li>
+            <li>
+              <p>The most unusual patch decides</p>
+              <canvas id="distances" role="img" aria-label="Distance of every patch"></canvas>
+              <p id="largest"></p>
+            </li>
+          </ol>
+        </div>
+      </div>
+      <p class="note" id="live-note"></p>
+    </section>
+
+    <section class="wrap" id="results" aria-labelledby="results-title">
+      <div class="heading">
+        <h2 id="results-title">Results on 15 products</h2>
+        <p>Recorded results of the full model (WideResNet-50, 10&nbsp;% of all patches remembered) on the official test pictures.
+          The limit between pass and reject comes from good training pictures alone. With it, the model catches 1,089 of
+          1,258 defective parts and rejects 21 of 467 good ones.</p>
+      </div>
+      <div class="explorer">
+        <table id="product-table">
+          <thead><tr>
+            <th scope="col" data-column="name"><button type="button">Product</button></th>
+            <th scope="col" data-column="auroc"><button type="button">Image AUROC</button></th>
+            <th scope="col" data-column="caught"><button type="button">Defects caught</button></th>
+            <th scope="col" data-column="alarms"><button type="button">False alarms</button></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="gallery">
+          <div class="gallery-top">
+            <h3 id="gallery-title">Test pictures</h3>
+            <div class="layers">
+              <label><input type="checkbox" id="gallery-model" checked> <i class="swatch line"></i>Model</label>
+              <label><input type="checkbox" id="gallery-truth" checked> <i class="swatch truth"></i>True defect</label>
+            </div>
+          </div>
+          <h4>Clearest cases</h4>
+          <div class="cards" id="clear"></div>
+          <h4>Hardest cases</h4>
+          <div class="cards" id="hard"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap" id="limits" aria-labelledby="limits-title">
+      <div class="heading"><h2 id="limits-title">Where it stops working</h2></div>
+      <div class="limits">
+        <div>
+          <h3>Small defects on pills, screws and capsules</h3>
+          <p>These three products account for 129 of the 169 missed defects. Most of their defects score higher than the good
+            parts, but often not by enough to cross the limit.</p>
+          <h3>Products that rarely look the same</h3>
+          <p>One good picture is enough for bottles, carpet and wood: image AUROC 98&nbsp;% or more. Hazelnuts need about 25. Screws
+            lie at random angles, and 50 pictures still give only 80&nbsp;%; all 320 give 98&nbsp;%.</p>
+        </div>
+        <div>
+          <h3>A camera that changes</h3>
+          <p>Model and limit stay the same, only the pictures of good parts get worse. Share of good parts that are rejected,
+            mean of five products:</p>
+          <table class="bars">
+            <tbody>
+              <tr><th scope="row">Nothing changed</th><td><i style="width:7.1%"></i></td><td>7&nbsp;%</td></tr>
+              <tr><th scope="row">Turned by 3 degrees</th><td><i style="width:8.6%"></i></td><td>9&nbsp;%</td></tr>
+              <tr><th scope="row">20&nbsp;% brighter</th><td><i style="width:10.7%"></i></td><td>11&nbsp;%</td></tr>
+              <tr><th scope="row">Slightly out of focus (1 px)</th><td><i style="width:44.2%"></i></td><td>44&nbsp;%</td></tr>
+              <tr><th scope="row">Slight sensor noise (2&nbsp;%)</th><td><i style="width:48.4%"></i></td><td>48&nbsp;%</td></tr>
+              <tr><th scope="row">JPEG at quality 50</th><td><i style="width:68.1%"></i></td><td>68&nbsp;%</td></tr>
+            </tbody>
+          </table>
+          <p>So focus, light and file format must match the training pictures. The picture check in the inspection above is
+            there to notice such a change.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Built by Eyyüp Kalan. The <a href="https://github.com/eyyupkln/patchcore-anomaly">repository</a> has the code, the raw
+        results and a notebook that repeats every measurement.</p>
+      <p>Pictures: <a href="https://www.mvtec.com/company/research/datasets/mvtec-ad">MVTec AD</a>, MVTec Software GmbH,
+        <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; hazelnut kernels:
+        <a href="https://github.com/open-edge-platform/anomalib">anomalib</a>,
+        <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. All of them resized, results drawn on top.
+        Typeface: <a href="https://github.com/jpt/barlow">Barlow</a>, SIL Open Font License.</p>
+    </div>
+  </footer>
+
+  <p class="notice" id="notice" role="alert" hidden></p>
+  <noscript><p class="notice">This page needs JavaScript: the model runs in your browser.</p></noscript>
+  <script>
+    function showNotice(html) {
+      document.getElementById("notice").innerHTML = html;
+      document.getElementById("notice").hidden = false;
+    }
+    if (location.protocol === "file:") // browsers do not let a page read its data from plain files
+      showNotice("Open this page through a web server: run <b>python -m http.server -d docs</b> in the project folder " +
+        "and go to <b>http://localhost:8000</b>");
+    else // a page whose scripts did not arrive must say so instead of waiting for ever
+      addEventListener("error", ({ target }) => {
+        if (target.matches?.('script[src^="js/"]'))
+          showNotice(`${target.getAttribute("src")} could not be loaded, so part of this page does not work. Reload it to try again.`);
+      }, true);
+  </script>
+</body>
+</html>
