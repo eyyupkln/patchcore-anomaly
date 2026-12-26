@@ -3,7 +3,8 @@
     python predict.py --model models/bottle.pt --input path/to/images --out predictions/
     python predict.py --model models/bottle.pt --input part_0042.png --heatmaps
 
-Writes <out>/predictions.csv with: file, score, threshold, verdict, inference_ms.
+Writes <out>/predictions.csv with: file, score, threshold, verdict, inference_ms, drift_warning.
+A drift warning means that the picture as a whole looks unfamiliar: check camera, light and focus.
 Exit code: 0 when every image is OK, 1 when at least one DEFECT was found, 2 when a verdict is
 missing (a skipped image, no image at all, a model without threshold, or any error), so the
 command can gate a script or a CI job.
@@ -20,10 +21,9 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from patchcore import PatchCore
+from patchcore.data import IMAGE_SUFFIXES
 from patchcore.inference import analyze
 from patchcore.search import METHODS, check_params, parse_params
-
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -33,12 +33,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out", default="predictions")
     p.add_argument("--heatmaps", action="store_true", help="also save heatmap overlays")
     p.add_argument("--threshold", type=float, default=None, help="override the calibrated threshold")
-    p.add_argument("--search", choices=METHODS, default=None, help="nearest-neighbour search, e.g. faiss-hnsw")
+    p.add_argument("--search", choices=METHODS, default=None, help="nearest-neighbour search, e.g. faiss-ivf")
     p.add_argument("--search-param", action="append", default=None, metavar="NAME=INT")
     p.add_argument("--device", default=None)
     args = p.parse_args()
     if args.search_param and args.search is None:
-        p.error("--search-param needs --search, e.g. --search faiss-hnsw --search-param ef_search=64")
+        p.error("--search-param needs --search, e.g. --search faiss-ivf --search-param nprobe=24")
     try:
         args.search_params = check_params(args.search or "exact", parse_params(args.search_param))
     except ValueError as exc:
@@ -79,25 +79,27 @@ def main() -> int:
     stems = Counter(p.with_suffix("") for p in images)  # part.jpg and part.png must not share a heatmap
 
     threshold = model.config.threshold
-    analysed = skipped = n_defect = 0
+    analysed = skipped = n_defect = n_drift = 0
     with open(out / "predictions.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["file", "score", "threshold", "verdict", "inference_ms"])
+        writer.writerow(["file", "score", "threshold", "verdict", "inference_ms", "drift_warning"])
         for path in images:
             rel = path.relative_to(src) if src.is_dir() else Path(path.name)
             try:
                 with Image.open(path) as image:  # closed right away (Windows locks open files)
-                    result = analyze(model, image)
+                    result = analyze(model, image, draw=args.heatmaps)
             except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
                 skipped += 1
                 print(f"skipping {path}: {exc}", file=sys.stderr)
-                writer.writerow([rel.as_posix(), "", "", "SKIPPED", ""])
+                writer.writerow([rel.as_posix(), "", "", "SKIPPED", "", ""])
                 continue
             analysed += 1
             verdict = "" if result.is_defect is None else ("DEFECT" if result.is_defect else "OK")
             n_defect += verdict == "DEFECT"
+            n_drift += bool(result.drift_warning)
             writer.writerow([rel.as_posix(), f"{result.score:.5f}", "" if threshold is None else f"{threshold:.5f}",
-                             verdict, f"{1000 * result.seconds:.1f}"])
+                             verdict, f"{1000 * result.seconds:.1f}",
+                             "" if result.drift_warning is None else int(result.drift_warning)])
             if args.heatmaps:
                 target = heatmap_dir / rel.with_suffix(".png")
                 if stems[path.with_suffix("")] > 1:
@@ -108,12 +110,18 @@ def main() -> int:
 
     print(f"\n{analysed} images analysed, {skipped} skipped, {n_defect} flagged as DEFECT "
           f"-> {out / 'predictions.csv'}")
+    if n_drift:
+        print(f"warning: {n_drift} of {analysed} images look unfamiliar as a whole; check camera, light and focus",
+              file=sys.stderr)
     if n_defect:
         return 1
     return 2 if skipped or threshold is None else 0  # a part nobody looked at is not "OK"
 
 
 if __name__ == "__main__":
+    # Redirected to a file, Windows encodes the output in the system's code page. A file name with other letters
+    # must not stop the scan halfway.
+    sys.stdout.reconfigure(errors="backslashreplace")
     try:
         exit_code = main()
     except Exception:  # Python would exit with 1, which means "defect found" here

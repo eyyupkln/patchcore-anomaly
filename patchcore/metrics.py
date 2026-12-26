@@ -24,27 +24,17 @@ def best_f1_threshold(labels: np.ndarray, scores: np.ndarray) -> tuple[float, fl
     return float(thresholds[best]), float(f1[best])
 
 
-def confusion_at(labels: np.ndarray, scores: np.ndarray, threshold: float) -> dict[str, int]:
-    pred = scores >= threshold
-    labels = labels.astype(bool)
-    return {
-        "tp": int((pred & labels).sum()),
-        "fp": int((pred & ~labels).sum()),
-        "fn": int((~pred & labels).sum()),
-        "tn": int((~pred & ~labels).sum()),
-    }
-
-
 def operating_point(labels: np.ndarray, scores: np.ndarray, threshold: float) -> dict[str, float | int]:
     """Everything a quality engineer asks about one fixed threshold."""
-    c = confusion_at(labels, scores, threshold)
-    tp, fp, fn, tn = c["tp"], c["fp"], c["fn"], c["tn"]
+    rejected, defective = scores >= threshold, labels == 1
+    tp, fp = int((rejected & defective).sum()), int((rejected & ~defective).sum())
+    fn, tn = int((~rejected & defective).sum()), int((~rejected & ~defective).sum())
     recall = tp / max(tp + fn, 1)        # share of defective parts that are caught
     fpr = fp / max(fp + tn, 1)           # share of good parts that are rejected (false alarms)
     precision = tp / max(tp + fp, 1)
     f1 = 2 * precision * recall / max(precision + recall, 1e-12)
     return {"threshold": float(threshold), "recall": recall, "fpr": fpr, "precision": precision, "f1": f1,
-            "accuracy": (tp + tn) / max(len(labels), 1), **c}
+            "accuracy": (tp + tn) / max(len(labels), 1), "tp": tp, "fp": fp, "fn": fn, "tn": tn}
 
 
 def bootstrap_auroc(labels: np.ndarray, scores: np.ndarray, n: int = 1000, seed: int = 0) -> np.ndarray:

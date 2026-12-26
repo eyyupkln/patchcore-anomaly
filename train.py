@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 
 import torch
+from PIL import Image
 from torch.utils.data import DataLoader, Subset
 
 from patchcore import CATEGORIES, MVTecDataset, PatchCore, PatchCoreConfig
@@ -41,16 +42,25 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--subset-seed", type=int, default=0)
     p.add_argument("--image-size", type=int, default=256)
     p.add_argument("--crop-size", type=int, default=224)
+    p.add_argument("--full-image", action="store_true",
+                   help="inspect the whole picture (squeezed into crop-size x crop-size) instead of the central crop")
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--out-dir", default="models")
     p.add_argument("--device", default=None, help="cuda / cpu (auto if omitted)")
     p.add_argument("--random-init", action="store_true", help="skip ImageNet weights (tests only)")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.max_train_images is not None and args.max_train_images < 1:
+        p.error("--max-train-images must be at least 1")
+    try:
+        make_config(args)  # an impossible setting is a usage error, not a surprise after the feature extraction
+    except ValueError as exc:
+        p.error(str(exc))
+    return args
 
 
-def train_category(args: argparse.Namespace, category: str) -> None:
-    config = PatchCoreConfig(
+def make_config(args: argparse.Namespace) -> PatchCoreConfig:
+    return PatchCoreConfig(
         backbone=args.backbone,
         aggregation=args.aggregation,
         coreset_ratio=args.coreset_ratio,
@@ -59,15 +69,25 @@ def train_category(args: argparse.Namespace, category: str) -> None:
         calibration_quantile=args.calibration_quantile,
         image_size=args.image_size,
         crop_size=args.crop_size,
+        full_image=args.full_image,
         pretrained=not args.random_init,
     )
-    dataset = MVTecDataset(args.data_root, category, "train", args.image_size, args.crop_size)
+
+
+def train_category(args: argparse.Namespace, category: str) -> None:
+    dataset = MVTecDataset(args.data_root, category, "train", args.image_size, args.crop_size,
+                           full_image=args.full_image)
+    if not args.full_image:  # say it: a defect outside the crop can never be found
+        with Image.open(dataset.samples[0][0]) as image:
+            width, height = image.size
+        share = (args.crop_size / args.image_size) ** 2 * min(width, height) / max(width, height)
+        print(f"[{category}] sees the central {share:.0%} of a {width} x {height} px picture; --full-image: all of it")
     if args.max_train_images is not None and args.max_train_images < len(dataset):
         order = torch.randperm(len(dataset), generator=torch.Generator().manual_seed(args.subset_seed))
         dataset = Subset(dataset, order[: args.max_train_images].tolist())
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
 
-    model = PatchCore(config, device=args.device)
+    model = PatchCore(make_config(args), device=args.device)
     print(f"[{category}] {len(dataset)} normal train images on {model.device}")
     stats = model.fit(loader)
     model.config.extra = {"category": category, **stats}
@@ -76,6 +96,9 @@ def train_category(args: argparse.Namespace, category: str) -> None:
     model.save(out)
     threshold = "none" if model.config.threshold is None else f"{model.config.threshold:.4f}"
     print(f"[{category}] saved {out}  threshold {threshold}  {json.dumps(stats)}")
+    if len(dataset) < args.calibration_folds:
+        print(f"[{category}] no OK/DEFECT threshold: that takes at least {args.calibration_folds} images "
+              "(--calibration-folds)")
 
 
 def main() -> None:

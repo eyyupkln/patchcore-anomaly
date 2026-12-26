@@ -5,8 +5,8 @@ normal reference images were taken. Applied to *test* images only (normal and
 defective alike); the model and its threshold stay as they were trained.
 
 Levels are defined at the model's input resolution: MVTecDataset resizes every image
-to 256 px (shorter side) *before* corrupting it, so e.g. a blur of 2 px means 2 px
-in what the network sees, for every category.
+(to 256 px on the shorter side by default) *before* corrupting it, so e.g. a blur of 2 px
+means 2 px in what the network sees, for every category.
 """
 from __future__ import annotations
 

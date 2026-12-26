@@ -1,24 +1,19 @@
+# Python and its tools
 __pycache__/
 *.pyc
-.pytest_cache/
-.venv/
-.idea/
-patchcore_results/
-venv/
-
-# dataset and checkpoints are not committed
-data/
-models/*.pt
-
-# Gradio
-flagged/
-.gradio/
-
-# deploy_space.py output
-build/
 *.egg-info/
+build/
+.venv/
+venv/
+.pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.idea/
 
-# predict.py output
+# dataset, checkpoints and what your own runs produce
+data/
+models/*.pt
+runs/
 predictions/
+patchcore_results*
+*.zip

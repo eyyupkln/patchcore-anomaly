@@ -54,6 +54,9 @@ class PatchCoreConfig:
     coreset_ratio: float = 0.1
     image_size: int = 256
     crop_size: int = 224
+    # False: the paper's protocol, only the central crop is inspected. True: the whole picture, squeezed into
+    # crop_size x crop_size (see patchcore/data.py). For cameras that do not take square pictures.
+    full_image: bool = False
     blur_sigma: float = 4.0
     # Size b of the memory-bank neighbourhood used to re-weight the image score
     # (paper Eq. 7). 1 disables re-weighting: image score = max patch distance.
@@ -67,16 +70,28 @@ class PatchCoreConfig:
     search: str = "exact"
     search_params: dict = field(default_factory=dict)
     pretrained: bool = True
-    # Set by fit() when calibration runs; used by the demo, the API and evaluate.py.
+    # Set by fit() when calibration runs; used by predict.py, the API and evaluate.py.
     threshold: float | None = None
     map_min: float | None = None
     map_max: float | None = None
+    # Drift check: a defect changes some patches, a different camera, light or focus changes nearly all of
+    # them. If even the median patch is farther from the memory bank than it was for 99 % of the held-out
+    # normal images, the picture itself has changed. It only warns: scores and verdicts stay the same.
+    drift_limit: float | None = None
     calibration: dict | None = None
     extra: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.aggregation not in AGGREGATIONS:
             raise ValueError(f"unknown aggregation {self.aggregation!r}; choose from {AGGREGATIONS}")
+        for name in ("coreset_ratio", "calibration_quantile"):
+            if not 0 < getattr(self, name) <= 1:
+                raise ValueError(f"{name} must be above 0 and at most 1, got {getattr(self, name)}")
+        if self.num_neighbors < 1:
+            raise ValueError(f"num_neighbors must be at least 1, got {self.num_neighbors}")
+        if self.crop_size > self.image_size and not self.full_image:
+            raise ValueError(f"crop_size ({self.crop_size}) is larger than image_size ({self.image_size}): "
+                             "every picture would get a black frame")
 
     @property
     def is_calibrated(self) -> bool:
@@ -88,6 +103,7 @@ class Prediction:
     scores: torch.Tensor          # (B,) image anomaly scores (re-weighted if enabled)
     max_scores: torch.Tensor      # (B,) plain max patch distance, for ablations
     anomaly_maps: torch.Tensor    # (B, H, W) pixel anomaly maps at input resolution
+    drift: torch.Tensor           # (B,) median patch distance, compared with config.drift_limit
 
 
 def channel_pool_matrix(c_in: int, c_out: int) -> torch.Tensor:
@@ -133,6 +149,9 @@ class PatchCore(torch.nn.Module):
         self.extractor = shared_backbone(self.config.backbone, tuple(self.config.layers), self.config.pretrained,
                                          str(self.device))
         self.memory_bank: torch.Tensor | None = None
+        # Where each memory entry comes from: its row in the features of all training images, so entry e shows
+        # training image source[e] // (h * w). None for models of older versions.
+        self.memory_source: torch.Tensor | None = None
         self._pools: dict[tuple[int, int], torch.Tensor] = {}
         self._searcher = None
         self._searcher_key: tuple | None = None
@@ -181,15 +200,18 @@ class PatchCore(torch.nn.Module):
         return emb.reshape(-1, emb.shape[-1]), (emb.shape[0], h, w)
 
     # ------------------------------------------------------------------ training
-    def _coreset(self, bank: torch.Tensor, progress: bool = False) -> torch.Tensor:
+    def _coreset(self, bank: torch.Tensor, progress: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+        """The features worth keeping, and their rows in ``bank``."""
         n_select = max(1, int(len(bank) * self.config.coreset_ratio))
         idx = greedy_coreset(bank, n_select, device=self.device, progress=progress)
-        return bank[idx].to(self.device)
+        return bank[idx].to(self.device), idx.int()
 
     @torch.no_grad()
     def fit(self, loader, progress: bool = True) -> dict:
         """Build the memory bank from a loader of *normal* images and calibrate the threshold."""
         start = time.perf_counter()
+        cfg = self.config  # forget the calibration of an earlier fit(); this one may have too few images for it
+        cfg.threshold = cfg.map_min = cfg.map_max = cfg.drift_limit = cfg.calibration = None
         chunks, grid = [], None
         for batch in tqdm(loader, desc="features", disable=not progress):
             emb, (_, h, w) = self.embed(batch["image"])
@@ -198,11 +220,12 @@ class PatchCore(torch.nn.Module):
         if not chunks or grid is None:
             raise ValueError("the training loader yielded no images")
         bank = torch.cat(chunks)
+        del chunks  # or every feature would be held in memory twice until calibration ends
         n_images = len(bank) // (grid[0] * grid[1])
-        self.memory_bank = self._coreset(bank, progress=progress)
+        self.memory_bank, self.memory_source = self._coreset(bank, progress=progress)
         stats = {"n_train": n_images, "n_patches": len(bank), "memory_bank_size": len(self.memory_bank)}
 
-        folds = self.config.calibration_folds
+        folds = cfg.calibration_folds
         if folds >= 2 and n_images >= folds:
             t0 = time.perf_counter()
             self._calibrate(bank, n_images, grid, folds)
@@ -223,20 +246,23 @@ class PatchCore(torch.nn.Module):
         order = torch.randperm(n_images, generator=torch.Generator().manual_seed(0))
         scores = torch.empty(n_images)
         map_peaks = torch.empty(n_images)
+        drift = torch.empty(n_images)
         map_pixels = []
         for held_out in torch.tensor_split(order, folds):  # exactly `folds` non-empty folds
             keep = torch.ones(n_images, dtype=torch.bool)
             keep[held_out] = False
-            fold_bank = self._coreset(per_image[keep].reshape(-1, per_image.shape[-1]))
+            fold_bank, _ = self._coreset(per_image[keep].reshape(-1, per_image.shape[-1]))
             emb = per_image[held_out].reshape(-1, per_image.shape[-1]).to(self.device)
             s, _, patch = self._score_embeddings(emb, len(held_out), h, w, bank=fold_bank)
             maps = self._to_maps(patch, (self.config.crop_size, self.config.crop_size))
             scores[held_out] = s.cpu()
+            drift[held_out] = patch.flatten(1).median(dim=1).values.cpu()
             map_peaks[held_out] = maps.flatten(1).max(dim=1).values.cpu()
             map_pixels.append(maps[:, ::8, ::8].flatten().cpu())
 
         q = self.config.calibration_quantile
         self.config.threshold = float(torch.quantile(scores, q))
+        self.config.drift_limit = float(torch.quantile(drift, q))
         # Heatmap colours: a typical normal pixel is blue; anything beyond what 99 % of normal
         # images ever reach is fully red. Both come from training data, never from the test set.
         self.config.map_min = float(torch.cat(map_pixels).median())
@@ -249,6 +275,7 @@ class PatchCore(torch.nn.Module):
             "normal_score_mean": float(scores.mean()),
             "normal_score_std": float(scores.std()) if n_images > 1 else 0.0,
             "normal_score_max": float(scores.max()),
+            "normal_scores": [round(s, 4) for s in sorted(scores.tolist())],
         }
 
     # ----------------------------------------------------------------- inference
@@ -295,7 +322,11 @@ class PatchCore(torch.nn.Module):
                           ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """(B*H*W, D) patch features -> image scores (B,), max scores (B,), patch scores (B, H, W)."""
         bank = self.memory_bank if bank is None else bank
-        dist, nn_idx = self._nearest(emb, bank)
+        return self._score_patches(emb, *self._nearest(emb, bank), b, h, w, bank)
+
+    def _score_patches(self, emb: torch.Tensor, dist: torch.Tensor, nn_idx: torch.Tensor, b: int, h: int, w: int,
+                       bank: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The same scores from each patch's distance to, and index of, its nearest memory entry."""
         patch_scores = dist.view(b, h * w)
         max_scores, max_pos = patch_scores.max(dim=1)
         scores = max_scores
@@ -321,7 +352,8 @@ class PatchCore(torch.nn.Module):
         """Score already-extracted patch features (used by the ONNX runtime path)."""
         b, h, w = grid
         scores, max_scores, patch = self._score_embeddings(emb.to(self.device), b, h, w)
-        return Prediction(scores.cpu(), max_scores.cpu(), self._to_maps(patch, size).cpu())
+        return Prediction(scores.cpu(), max_scores.cpu(), self._to_maps(patch, size).cpu(),
+                          patch.flatten(1).median(dim=1).values.cpu())
 
     @torch.no_grad()
     def predict_detailed(self, images: torch.Tensor) -> Prediction:
@@ -345,16 +377,24 @@ class PatchCore(torch.nn.Module):
                 "config": asdict(self.config),
                 # float16 halves the file size with negligible effect on scores
                 "memory_bank": self.memory_bank.half().cpu(),
+                "memory_source": self.memory_source,
             },
             path,
         )
 
     @classmethod
     def load(cls, path: str | Path, device: str | None = None, **overrides) -> PatchCore:
-        """Load a checkpoint. ``overrides`` replace config fields, e.g. ``num_neighbors=1``."""
+        """Load a checkpoint. ``overrides`` replace config fields, e.g. ``num_neighbors=1``.
+
+        With another re-weighting the scores are on another scale than the calibrated threshold, so it is dropped.
+        """
         ckpt = _read_checkpoint(path)
-        model = cls(_checkpoint_config(ckpt, **overrides), device=device)
+        config = _checkpoint_config(ckpt, **overrides)
+        if config.num_neighbors != _checkpoint_config(ckpt).num_neighbors:
+            config.threshold = config.calibration = None
+        model = cls(config, device=device)
         model.memory_bank = ckpt["memory_bank"].float().to(model.device)
+        model.memory_source = ckpt.get("memory_source")
         return model
 
     @property
