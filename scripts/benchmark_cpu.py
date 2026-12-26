@@ -1,6 +1,6 @@
 """CPU latency of one-image inference: backbone x runtime, and nearest-neighbour search methods.
 
-    python scripts/benchmark_cpu.py                     # writes results/benchmark_cpu.{json,md}
+    python scripts/benchmark_cpu.py                     # prints the README tables, writes runs/cpu/benchmark_cpu.json
     python scripts/benchmark_cpu.py --bank-from models/bottle.pt   # search study on a real memory bank
 
 Latency does not depend on the values of the weights, so random weights are used by
@@ -153,7 +153,7 @@ def main() -> None:
     ap.add_argument("--pretrained", action="store_true")
     ap.add_argument("--bank-from", default=None, help="checkpoint whose memory bank is used for the search study")
     ap.add_argument("--runtimes", nargs="+", default=["pytorch", "onnxruntime"])
-    ap.add_argument("--out", default="results")
+    ap.add_argument("--out", default="runs/cpu")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
 
@@ -193,7 +193,6 @@ def main() -> None:
                      f"{r['patches_over_1pct_error']} / 784 |")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "benchmark_cpu.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     report = {"hardware": hardware, "rows": rows, "search_scaling": scaling, "search_study": study}
     (out / "benchmark_cpu.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print("\n".join(lines))
