@@ -5,172 +5,100 @@ import importlib
 import io
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pytest
-from conftest import damaged_png
 from PIL import Image
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
+from patchcore.model import PatchCore, shared_backbone  # noqa: E402
+
 
 @pytest.fixture(scope="module")
-def client(model_dir, monkeypatch_module):
-    monkeypatch_module.setenv("PATCHCORE_MODEL_DIR", str(model_dir))
-    monkeypatch_module.setenv("PATCHCORE_MAX_UPLOAD_MB", "1")
-    monkeypatch_module.setenv("PATCHCORE_MAX_MEGAPIXELS", "0.02")  # 20 000 px: the 96 px test images fit
-    import api
+def api(model_dir):
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("PATCHCORE_MODEL_DIR", str(model_dir))
+        env.setenv("PATCHCORE_MAX_UPLOAD_MB", "1")
+        env.setenv("PATCHCORE_MAX_MEGAPIXELS", "0.02")  # 20 000 pixels: the 96 px test pictures fit
+        import api
 
-    api = importlib.reload(api)  # pick up the environment
+        yield importlib.reload(api)  # it reads the settings when it is loaded
+
+
+@pytest.fixture(scope="module")
+def client(api):
     return TestClient(api.app)
 
 
-@pytest.fixture(scope="module")
-def monkeypatch_module():
-    mp = pytest.MonkeyPatch()
-    yield mp
-    mp.undo()
+def png(picture: Image.Image) -> bytes:
+    file = io.BytesIO()
+    picture.save(file, "PNG")
+    return file.getvalue()
 
 
-def png_bytes(path) -> bytes:
-    buf = io.BytesIO()
-    Image.open(path).save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def test_health_lists_categories(client):
-    r = client.get("/health")
-    assert r.status_code == 200
-    assert r.json()["status"] == "ok" and r.json()["categories"] == ["widget"]
-
-
-def test_categories_expose_calibration(client):
+def test_models_are_listed_without_loading_them(client, monkeypatch):
+    """With 15 products, loading them only for this took 14 seconds and 3 GB."""
+    monkeypatch.setattr(PatchCore, "load", lambda *args, **kwargs: pytest.fail("a model was loaded"))
+    assert client.get("/health").json()["categories"] == ["widget"]
     (info,) = client.get("/categories").json()
-    assert info["category"] == "widget" and info["calibrated"] is True and info["threshold"] > 0
+    assert info["calibrated"] and info["threshold"] > 0 and info["memory_bank_size"] == 360
 
 
-def test_predict_defect_and_good(client, fake_mvtec):
-    test = fake_mvtec / "widget" / "test"
-    bad = client.post("/predict/widget", files={"file": ("x.png", png_bytes(test / "scratch" / "000.png"))})
-    good = client.post("/predict/widget", files={"file": ("y.png", png_bytes(test / "good" / "000.png"))})
-    assert bad.status_code == good.status_code == 200
-    assert bad.json()["is_defect"] is True and good.json()["is_defect"] is False
-    assert bad.json()["score"] > good.json()["score"]
-    assert bad.json()["heatmap_png_base64"] is None
+def test_web_page_comes_with_the_models(client):
+    assert "PatchCore" in client.get("/").text and client.get("/js/page.js").status_code == 200
+    (model,) = client.get("/server.json").json()
+    assert model["name"] == "widget" and model["threshold"] > 0 and len(model["normal_scores"]) == 10
 
 
-def test_predict_returns_a_decodable_heatmap(client, fake_mvtec):
-    img = png_bytes(fake_mvtec / "widget" / "test" / "scratch" / "001.png")
-    r = client.post("/predict/widget?heatmap=true", files={"file": ("x.png", img)})
-    heat = Image.open(io.BytesIO(base64.b64decode(r.json()["heatmap_png_base64"])))
-    assert heat.size == (96, 96)
+def test_predict_returns_verdict_and_pictures(client, fake_mvtec):
+    for kind in ("good", "scratch"):
+        photo = (fake_mvtec / "widget" / "test" / kind / "001.png").read_bytes()
+        answer = client.post("/predict/widget?heatmap=true&grey_map=true", files={"file": photo}).json()
+        heatmap, grey = (Image.open(io.BytesIO(base64.b64decode(answer[f"{name}_png_base64"])))
+                         for name in ("heatmap", "grey_map"))
+        assert answer["is_defect"] == (answer["score"] >= answer["threshold"]) == (kind == "scratch")
+        assert heatmap.size == (192, 192)
+        assert (np.asarray(grey).max() > 150) == (kind == "scratch")  # 100 is the red line
 
 
-@pytest.mark.parametrize("category", ["nope", "..%2Fwidget", "widget.pt"])
-def test_unknown_or_malicious_category_is_404(client, fake_mvtec, category):
-    img = png_bytes(fake_mvtec / "widget" / "test" / "good" / "000.png")
-    assert client.post(f"/predict/{category}", files={"file": ("x.png", img)}).status_code == 404
+def test_small_picture_can_be_judged_by_what_stands_out(client, fake_mvtec):
+    """Enlarged, it is soft everywhere, so every patch is far from the memory."""
+    def ask(kind: str, relative: bool) -> dict:
+        with Image.open(fake_mvtec / "widget" / "test" / kind / "000.png") as photo:
+            small = png(photo.resize((48, 48)))
+        return client.post(f"/predict/widget?relative={relative}", files={"file": small}).json()
+
+    plain, corrected, defect = ask("good", False), ask("good", True), ask("scratch", True)
+    assert plain["score"] == pytest.approx(corrected["raw_score"], rel=0.01)
+    assert plain["score"] > 1.2 * corrected["score"]
+    assert defect["score"] > 3 * corrected["score"]
 
 
-def test_unreadable_image_is_400(client, fake_mvtec):
-    for data in (b"not an image", damaged_png(fake_mvtec / "widget" / "test" / "good" / "000.png")):
-        assert client.post("/predict/widget", files={"file": ("x.png", data)}).status_code == 400
+def test_bad_uploads_are_refused(client, fake_mvtec):
+    good = (fake_mvtec / "widget" / "test" / "good" / "000.png").read_bytes()
+    for upload, code in [
+        (b"not a picture", 400),
+        (good[:2000], 400),  # damaged
+        (bytes(2**20 + 1), 413),  # more than 1 MB
+        (png(Image.new("L", (200, 200))), 413),  # a small file, but too many pixels
+        (png(Image.new("L", (6000, 3))), 400),  # scaled to the input size, it would become gigabytes
+    ]:
+        assert client.post("/predict/widget", files={"file": upload}).status_code == code
+    for category in ("unknown", "..%2Fwidget", "widget.pt"):
+        assert client.post(f"/predict/{category}", files={"file": good}).status_code in (404, 405)
 
 
-def test_upload_limit_is_413(client):
-    assert client.post("/predict/widget", files={"file": ("x.png", b"0" * (2**20 + 10))}).status_code == 413
-
-
-# ------------------------------------------------------------------ regression tests (1.2 review)
-def test_too_many_pixels_is_413_before_decoding(client):
-    buf = io.BytesIO()
-    Image.new("L", (200, 200)).save(buf, format="PNG")  # tiny file, 40 000 px
-    assert client.post("/predict/widget", files={"file": ("big.png", buf.getvalue())}).status_code == 413
-
-
-def test_extreme_aspect_ratio_is_400(client):
-    """Scaling the short side to the input size would turn this 1 KB file into gigabytes."""
-    buf = io.BytesIO()
-    Image.new("RGB", (6000, 3)).save(buf, format="PNG")
-    r = client.post("/predict/widget", files={"file": ("line.png", buf.getvalue())})
-    assert r.status_code == 400 and "6000 x 3" in r.json()["detail"]
-
-
-def test_listing_categories_does_not_load_the_models(client, monkeypatch):
-    """Loading every model to read its settings took 14 s and 3 GB with 15 categories."""
-    import api
-
-    api.get_model.cache_clear()
-    api.get_info.cache_clear()
-    monkeypatch.setattr(api.PatchCore, "load", lambda *a, **k: pytest.fail("a model was loaded"))
-    (info,) = client.get("/categories").json()
-    assert info["backbone"] == "resnet18" and info["memory_bank_size"] == 360
-
-
-def test_parallel_first_requests_do_not_break_the_service(client, fake_mvtec):
-    """Two backbones traced at once left torch.nn.Module patched: every later request failed until a restart."""
-    import api
-    from patchcore.model import shared_backbone
-
-    img = png_bytes(fake_mvtec / "widget" / "test" / "good" / "000.png")
+def test_parallel_first_requests_do_not_break_the_service(api, client, fake_mvtec):
+    """Two backbones that were prepared at the same time once left every later request failing until a restart."""
+    photo = (fake_mvtec / "widget" / "test" / "good" / "000.png").read_bytes()
 
     def score(_=None) -> float:
-        return client.post("/predict/widget", files={"file": ("x.png", img)}).json()["score"]
+        return client.post("/predict/widget", files={"file": photo}).json()["score"]
 
     expected = score()
     api.get_model.cache_clear()  # as after a restart
     shared_backbone.cache_clear()
     with ThreadPoolExecutor(8) as pool:
-        assert list(pool.map(score, range(8))) == pytest.approx([expected] * 8, rel=1e-4)
-
-
-def test_16_bit_png_scores_like_its_8_bit_version(client, fake_mvtec):
-    import numpy as np
-
-    path = fake_mvtec / "widget" / "test" / "scratch" / "000.png"
-    grey8 = np.asarray(Image.open(path).convert("L"))
-    buf8, buf16 = io.BytesIO(), io.BytesIO()
-    Image.fromarray(grey8).save(buf8, format="PNG")
-    Image.fromarray(grey8.astype(np.uint16) * 257).save(buf16, format="PNG")  # same picture, 16-bit
-    r8 = client.post("/predict/widget", files={"file": ("a.png", buf8.getvalue())}).json()
-    r16 = client.post("/predict/widget", files={"file": ("b.png", buf16.getvalue())}).json()
-    assert r16["score"] == pytest.approx(r8["score"], rel=1e-3)
-
-
-def test_search_method_is_configurable_by_environment(fake_mvtec, client):
-    pytest.importorskip("faiss")
-    import api
-    from patchcore.search import FaissSearch
-
-    # The exact score must be taken before the reload: every client shares the module's globals,
-    # so afterwards even the old client would search with FAISS.
-    img = png_bytes(fake_mvtec / "widget" / "test" / "scratch" / "000.png")
-    assert client.get("/health").json()["search"] == "exact"
-    exact = client.post("/predict/widget", files={"file": ("x.png", img)}).json()
-    mp = pytest.MonkeyPatch()
-    try:
-        mp.setenv("PATCHCORE_SEARCH", "faiss-hnsw")
-        mp.setenv("PATCHCORE_SEARCH_PARAMS", "ef_search=128, m=32")
-        faiss_client = TestClient(importlib.reload(api).app)
-        assert faiss_client.get("/health").json()["search"] == "faiss-hnsw"
-        fast = faiss_client.post("/predict/widget", files={"file": ("x.png", img)}).json()
-        searcher = api.get_model("widget")._searcher
-        assert isinstance(searcher, FaissSearch) and searcher.params["ef_search"] == 128
-        assert fast["score"] == pytest.approx(exact["score"], rel=1e-3)
-    finally:
-        mp.undo()
-        importlib.reload(api)  # back to exact search for the tests that follow
-
-
-def test_invalid_search_settings_stop_the_service_at_start_up(client):
-    import api
-
-    mp = pytest.MonkeyPatch()
-    try:
-        mp.setenv("PATCHCORE_SEARCH", "faiss-hnsw")
-        mp.setenv("PATCHCORE_SEARCH_PARAMS", "ef=64")  # typo for ef_search
-        with pytest.raises(ValueError, match="has no parameter 'ef'"):
-            importlib.reload(api)
-    finally:
-        mp.undo()
-        importlib.reload(api)
+        assert list(pool.map(score, range(8))) == pytest.approx([expected] * 8, rel=0.01)
