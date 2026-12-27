@@ -24,7 +24,8 @@ function explain({ photo, result, product, sheet, tile, side, patch }) {
 
   drawDistances($("distances"), result.distances, side, column, row);
   $("largest").textContent = `Largest distance ${result.distances[result.worst].toFixed(2)}. ` +
-    `Weighted by how common the match is in memory, it gives the score ${result.score.toFixed(2)}.`;
+    `Weighted by how common the match is in memory, it gives the score ${result.raw.toFixed(2)}.` +
+    (result.corrected ? ` Less what the missing detail adds everywhere, it is ${result.score.toFixed(2)}.` : "");
 }
 
 function drawMemory(canvas, sheet, across, x, y) {

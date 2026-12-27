@@ -80,8 +80,6 @@ main > .intro, .intro + section { margin-top: 0; }
 #products { display: flex; flex-wrap: wrap; align-self: stretch; gap: 0 1.2rem; }
 #products button { padding: 0.75rem 0 0.6rem; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--soft); font-size: 1rem; font-weight: 500; }
 #products button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
-.dot, #products.mixed .live::after { content: ""; display: inline-block; width: 0.45rem; height: 0.45rem; margin-left: 0.3rem; border-radius: 50%; background: var(--pass); vertical-align: 0.1em; }
-.dot { margin: 0 0.1rem; }
 
 .bench { display: grid; grid-template-columns: 15rem minmax(0, 1fr) 21.5rem; grid-template-areas: "tray viewer decision" "camera viewer decision"; grid-template-rows: auto 1fr; }
 .tray { grid-area: tray; padding: 1.1rem 1.25rem; }
@@ -134,7 +132,7 @@ progress { width: 100%; height: 0.5rem; margin-top: 0.6rem; }
 #score-chart i { position: absolute; bottom: 0; font-style: normal; }
 #score-chart .bar { background: #9db4cc; border: solid var(--panel); border-width: 0 1px; border-radius: 3px 3px 0 0; }
 #score-chart :is(.limit, .this) { height: 100%; padding-left: 0.35rem; border-left: 2px solid var(--ink); font-size: 0.875rem; line-height: 1; white-space: nowrap; }
-#score-chart .this { height: 80%; font-weight: 600; }
+#score-chart .this { height: 80%; font-weight: 600; background: linear-gradient(var(--panel) 0 0) top / 100% 1em no-repeat; }
 #score-chart .this.reject { color: var(--reject); border-color: var(--reject); }
 #score-chart .this.pass { color: var(--pass); border-color: var(--pass); }
 #score-chart .flip { padding: 0 0.35rem 0 0; border-left: 0; border-right: 2px solid; transform: translateX(-100%); }

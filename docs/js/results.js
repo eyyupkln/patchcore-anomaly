@@ -49,15 +49,6 @@ function cardOf(p, example) {
     element("br"), `Score ${example.score.toFixed(2)}`));
 }
 
-/** The results of one product in a sentence, with a link to its pictures; nothing for products without results. */
-function recordOf(name) {
-  const p = tested?.find((other) => other.name === name);
-  return p ? { [`The full model on ${words(name)}`]: [
-    `In the benchmark, not on this picture: ${p.tp} of ${p.tp + p.fn} defects caught, ` +
-    `${p.fp} of ${p.fp + p.tn} good parts rejected. `,
-    element("a", { href: "#results", onclick: () => showGallery(p) }, "See its pictures")] } : {};
-}
-
 /** Draw the pictures of the selected product, with the layers that are switched on. */
 function drawGallery() {
   for (const example of selected.examples) {
@@ -85,7 +76,7 @@ async function startResults() {
   }
   $("gallery-model").onchange = $("gallery-truth").onchange = drawGallery;
   showTable();
-  showGallery(tested.find((p) => p.name === "metal_nut") ?? tested[0]);
+  showGallery(firstOf(tested));
 }
 
 startResults().catch((error) => {

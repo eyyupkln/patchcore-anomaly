@@ -12,8 +12,7 @@ live      Models that run in the visitor's browser, with a few parts to inspect.
     python evaluate.py --category bottle --model-dir models/web --results-dir runs/web
     python scripts/export_web.py live --models-dir models/web --results-dir runs/web
 
-          A model knows one product only. So the page first finds out which one a visitor's picture shows; for that it
-          also knows the products of the recorded results, if these are there already.
+          A model knows one product only, so the page first finds out which one a visitor's picture shows.
 
 Look at the page with ``python -m http.server -d docs``, or publish docs/ with GitHub Pages.
 """
@@ -150,9 +149,6 @@ def export_live(args: argparse.Namespace) -> None:
         print(f"{name}: {len(bank)} remembered patches, {len(parts)} parts")
     if not products:
         raise SystemExit(f"no models in {args.models_dir}")
-    for folder in sorted(p for p in (out / "results").glob("*/") if p.name not in known):  # pictures, but no live model
-        good = [train.to_tensor(picture(file, cfg)) for file in sorted(folder.glob("good_*.jpg"))]
-        known[folder.name] = signatures_of(model, good).mean(dim=0)
     if len(known) > 1:
         for product in products:
             product["recognised"] = count_recognised(known, product["name"], tested[product["name"]])

@@ -3,9 +3,12 @@
 
 const $ = (id) => document.getElementById(id);
 
-/** "metal_nut" -> "metal nut" and "Metal nut". "Contamination" is wider than its picture, so it may break. */
-const words = (name) => name.replaceAll("_", " ").replace("tamination", "tami\u00adnation");
+/** "metal_nut" -> "metal nut" and "Metal nut". Some words are wider than the picture above them, so they may break. */
+const words = (name) => name.replaceAll("_", " ").replace(/(tami|nipu)(?=nation|lated)/, "$1\u00ad");
 const title = (name) => name[0].toUpperCase() + words(name.slice(1));
+
+/** The product that the page starts with: metal nuts, whose defects are easy to see. */
+const firstOf = (products) => products.find(({ name }) => name === "metal_nut") ?? products[0];
 
 /** element("button", { type: "button" }, "Open") */
 function element(tag, properties = {}, ...children) {

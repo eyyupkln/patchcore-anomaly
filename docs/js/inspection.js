@@ -1,10 +1,10 @@
 // The inspection station: choose a part, change the camera, see the verdict and how the model got there.
 "use strict";
 
-let info; // model/products.json; info.served: the full models of the API, or null without it
+let info; // model/products.json; if the API serves this page, its full models take the place of the small ones
 let product; // the selected entry of info.products
 // The selected part, { url or blob or lines, condition, shows, sure, small, large, truth, photo, result, version,
-// tile }; undefined if there is no picture of the product yet. Recorded parts come with the verdict of the benchmark.
+// tile }; undefined if there is no picture of the product yet.
 let part;
 let spot; // number of the patch under the pointer; undefined: the most unusual one
 let version = 0; // goes up when camera or product change: results of an older version are out of date
@@ -14,19 +14,17 @@ let waiting = ["Loading the model", "Starting"]; // shown instead of a verdict w
 
 const camera = () => ({ blur: Number($("blur").value), light: Number($("light").value) });
 const patchesPerSide = () => info.size / 8;
-const isLive = (item) => Boolean(item.bank); // it has a model here; the others only have recorded results
-const canExplain = (item) => isLive(item) && !item.served; // only the small models tell the distance of every patch
+const canExplain = (item) => !item.served; // only the small models tell the distance of every patch
 
 /** Did the picture have fewer pixels than the model needs? Then it is soft everywhere. */
 const isEnlarged = (picture) => picture?.seen < picture?.side;
 
 /** Does the picture show something that the model at hand has never seen? */
-const isForeign = ({ recorded: known, shows }) =>
-  !known && shows !== undefined && (shows !== product.name || !isLive(product));
+const isForeign = ({ shows }) => shows !== undefined && shows !== product.name;
 
 // ------------------------------------------------------------------------------------------ inspecting
 
-const canInspect = (p) => Boolean(p.recorded) || smallModel === "ready" ||
+const canInspect = (p) => smallModel === "ready" ||
   Boolean(product.served) && (p.shows !== undefined || smallModel === "failed");
 
 /** Inspect the selected part first and then the rest of the tray, until all have a result for the present camera. */
@@ -43,15 +41,10 @@ async function work() {
         Object.assign(next, smallModel === "ready" && name in info.signatures ? await recognise(next.blob, name)
           : { shows: name });
       const relative = isEnlarged(small) && Boolean(next.sure); // without knowing the product, anything could pass
-      const result = next.recorded ? next.result
-        : isForeign(next) ? undefined : await inspectWith(product, throughCamera(small, camera()), relative);
+      const result = isForeign(next) ? undefined
+        : await inspectWith(product, throughCamera(small, camera()), relative);
       if (now !== version || small !== next.small) continue; // something changed meanwhile
-      const home = info.products.find((item) => item.name === next.shows);
-      if (next === part && home && home !== product) {
-        product.tray.splice(product.tray.indexOf(next), 1);
-        chooseProduct(home, next);
-        continue;
-      }
+      if (next === part && sendHome(next)) continue;
       next.result = result;
       next.error = undefined;
     } catch (error) {
@@ -69,24 +62,21 @@ async function work() {
 
 async function inspectWith(item, picture, relative) {
   if (item.served) return judgeServed(await askServer(item.name, picture, relative));
-  return judge(await inspect(picture, await once(item, "memory", () => loadBank(`model/${item.name}.bin`, item.bank))));
+  const bank = await once(item, "memory", () => loadBank(`model/${item.name}.bin`, item.bank));
+  return judge(await inspect(picture, bank), item, relative);
 }
 
 /** Prepare the pictures of a part: `small` is what the model gets, `large` is for the screen. */
 function loadPart(p) {
-  const { served, inside = 1 } = product, side = info.size, share = p.recorded ? 1 : inside; // those are cut already
+  const { served, inside = 1 } = product, side = info.size;
   const read = async (ending, ...sides) =>
-    readPicture(p.blob ?? await (await fetchFile(p.url + ending)).blob(), share, ...sides);
+    readPicture(p.blob ?? await (await fetchFile(p.url + ending)).blob(), inside, ...sides);
   return once(p, "loaded", async () => {
     if (p.masked ?? (p.url && p.condition !== "good"))
       p.truth = greyValues(toCanvas((await read("_truth.png", side))[0]), 255);
-    if (p.recorded) {
-      const level = greyValues(await loadImage(`${p.url}_map.png`), 100); // 100: on the red line, see export_web.py
-      p.result = { score: p.score, reject: p.score >= p.limit, level };
-    }
     // The small models have a copy of their own, without JPEG artefacts. The full ones see a smaller part of the
     // picture, and more of its details: that comes from the large copy.
-    if (p.blob || p.recorded || served) [p.small, p.large] = await read(".jpg", side, 2 * side);
+    if (p.blob || served) [p.small, p.large] = await read(".jpg", side, 2 * side);
     else [[p.small], [p.large]] = await Promise.all([read(".png", side), read(".jpg", 2 * side)]);
   });
 }
@@ -99,22 +89,33 @@ async function recognise(blob, selected) {
   const known = Object.entries(info.signatures), [whole] = await readPicture(blob, 1, info.size);
   const signature = await signatureOf(whole, known[0][1].length);
   const distance = (other) => Math.hypot(...other.map((v, i) => v - signature[i]));
-  const ranked = known.map(([name, other]) => ({ name, far: distance(other) })).sort((a, b) => a.far - b.far);
-  const [first, second] = ranked;
-  if (!second || first.far < info.clearly * second.far) return { shows: first.name, sure: true };
-  return { shows: [first.name, second.name].includes(selected) ? selected : "" };
+  const [first, second] =
+    known.map(([name, other]) => ({ name, far: distance(other) })).sort((a, b) => a.far - b.far);
+  if (first.far < info.clearly * second?.far) return { shows: first.name, sure: true };
+  return { shows: [first.name, second?.name].includes(selected) ? selected : "" };
 }
 
-/** What the numbers of the model mean for this product. */
-function judge(answer) {
-  const { threshold, drift_limit, map_min, map_max } = product, sorted = answer.distances.slice().sort();
+/** What the numbers of the small model mean for its product. With `relative`, see askServer. */
+function judge({ score: raw, map, ...answer }, { threshold, drift_limit, map_min, map_max }, relative) {
+  const sorted = answer.distances.slice().sort();
+  // The same rule as overall_distance and remove_overall in patchcore/inference.py. map_min is the median of good
+  // pictures.
+  const overall = relative ? 0.9 * Math.max(0, median(map) ** 2 - map_min ** 2) : 0;
+  const standingOut = (distance) => Math.sqrt(Math.max(0, distance ** 2 - overall));
+  const score = standingOut(raw);
   return {
-    ...answer,
-    reject: answer.score >= threshold,
+    ...answer, score, raw,
+    corrected: score < raw,
+    reject: score >= threshold,
     unfamiliar: sorted[(sorted.length - 1) >> 1] > drift_limit, // even the median patch is far from the memory
     worst: answer.distances.indexOf(sorted.at(-1)),
-    level: { side: info.size, data: answer.map.map((v) => (v - map_min) / (map_max - map_min)) },
+    level: { side: info.size, data: map.map((v) => (standingOut(v) - map_min) / (map_max - map_min)) },
   };
+}
+
+function median(numbers) {
+  const sorted = numbers.slice().sort(), half = sorted.length >> 1; // the pictures have an even number of pixels
+  return (sorted[half - 1] + sorted[half]) / 2;
 }
 
 /** The same for an answer of the API, which applies the limits itself. */
@@ -130,43 +131,49 @@ function judgeServed({ score, raw_score, is_defect, drift_warning, inference_ms,
 // -------------------------------------------------------------------------------------------- choosing
 
 const NETWORKS = { wide_resnet50_2: "WideResNet-50", resnet18: "ResNet-18" };
+// A product starts with its clearest defect. For these two that is the whole part: a nut turned over, a pill of another
+// type. A defect in one place shows better what the model does.
+const FIRST_PART = { metal_nut: "bent_000", pill: "scratch_000" };
 
 /** Go to a product and select one of its parts, or else the picture `own` of a visitor. */
 function chooseProduct(item, own) {
   product = item;
   product.tray ??= item.parts.map((p) => {
-    const url = `${p.recorded ? "results" : "samples"}/${item.name}/${p.file}`;
+    const url = `samples/${item.name}/${p.file}`;
     return { ...p, shows: item.name, url, picture: `${url}.jpg` };
   });
+  const { tray } = product;
   if (own) {
     own.loaded = undefined; // the model of this product may see another part of the picture
-    product.tray.push(own);
+    tray.push(own);
   }
   for (const tab of $("products").children) tab.setAttribute("aria-pressed", tab.textContent === title(item.name));
-  const patches = item.bank?.[0].toLocaleString("en"), { tp, fn, fp, tn } = item.test_set ?? {};
-  const small = canExplain(item);
-  $("model-facts").textContent = !isLive(item) ? "Recorded results of the full model"
-    : small ? `Small model for the browser: ResNet-18, ${patches} patches remembered from ${item.n_train} good parts`
-      : `Full model, run by the API: ${NETWORKS[item.backbone] ?? item.backbone}, ${patches} remembered patches`;
+  const patches = item.bank[0].toLocaleString("en"), { tp, fn, fp, tn } = item.test_set ?? {};
+  $("model-facts").textContent = item.served
+    ? `Full model, run by the API: ${NETWORKS[item.backbone] ?? item.backbone}, ${patches} remembered patches`
+    : `Small model for the browser: ResNet-18, ${patches} patches remembered from ${item.n_train} good parts`;
   $("live-note").textContent = !item.test_set ? "" :
-    `On all test pictures of this product, the ${small ? "small model catches" : "full model caught"} ` +
-    `${tp} of ${tp + fn} defective parts and ${small ? "rejects" : "rejected"} ${fp} of ${fp + tn} good ones.`;
+    `On all test pictures of this product, the ${item.served ? "full" : "small"} model catches ` +
+    `${tp} of ${tp + fn} defective parts and rejects ${fp} of ${fp + tn} good ones.`;
   $("tray-result").textContent = "";
   $("hint").hidden = !item.parts.length; // it speaks of the pictures above
-  $("hint").textContent = isLive(item) ? "For a useful verdict, the part must be photographed like those above, " +
-    "sharp and with at least 256 pixels per side."
-    : `These are recorded results. ${wayToInspect(item.name)}`;
-  $("parts").replaceChildren(...product.tray.map(tileOf));
+  $("parts").replaceChildren(...tray.map(tileOf));
   version++;
-  choosePart(own ?? product.tray.find((p) => p.condition !== "good") ?? product.tray[0]);
+  choosePart(own ?? tray.find((p) => p.file === FIRST_PART[item.name]) ??
+    tray.find((p) => p.condition !== "good") ?? tray[0]);
 }
 
-const wayToInspect = (name) => info.served
-  ? `To inspect your own pictures, copy ${name}.pt into the folder models and reload the page.`
-  : "This product has no live model yet, so your own pictures of it cannot be inspected.";
+/** A picture of another product moves to the parts of that product. Returns whether it did. */
+function sendHome(p) {
+  const home = info.products.find((item) => item.name === p.shows);
+  if (!home || home === product) return false;
+  product.tray.splice(product.tray.indexOf(p), 1);
+  chooseProduct(home, p);
+  return true;
+}
 
 function choosePart(p) {
-  if (p?.recorded && !$("reset").disabled) resetCamera(); // a recorded picture was taken with the camera as it was
+  if (p && sendHome(p)) return;
   part = p;
   spot = undefined;
   $("open-message").textContent = "";
@@ -247,8 +254,8 @@ function show() {
   $("facts").classList.toggle("doubtful", Boolean(part?.result && doubtAbout(part)));
   $("explanation").hidden = !canExplain(product) || !part || isForeign(part);
   $("progress").hidden = smallModel !== "loading" || !part || canInspect(part);
-  $("camera").disabled = Boolean(part?.recorded);
-  $("draw").disabled = !part || Boolean(part.recorded) || isForeign(part);
+  $("camera").disabled = !part;
+  $("draw").disabled = !part || isForeign(part);
   $("inks").hidden = $("draw").disabled || !penIsOn();
   $("layer-truth").disabled = !part?.truth;
   showScores();
@@ -257,17 +264,13 @@ function show() {
 }
 
 function verdictOn(p) {
-  const { result, error, shows } = p;
+  const { result, error } = p;
   if (error) return ["Not inspected", error];
-  if (shows === "")
-    return ["Not inspected",
-      `This is none of the ${Object.keys(info.signatures).length} products that the page knows.`];
   if (isForeign(p))
-    return ["Not inspected", `This was recognised as ${words(shows)}. ` + (info.served
-      ? `Copy ${shows}.pt into the folder models and reload the page to inspect it.`
-      : "There is no live model for it, so the part may be good or defective.")];
+    return ["Not inspected", `This does not look like one of the ${Object.keys(info.signatures).length} products. ` +
+      "If it is one, choose that product and open the picture again."];
   if (!result) return canInspect(p) ? ["Inspecting", ""] : waiting;
-  const score = result.score.toFixed(2), limit = (p.limit ?? product.threshold).toFixed(2);
+  const score = result.score.toFixed(2), limit = product.threshold.toFixed(2);
   return result.reject ? ["Reject", `Score ${score}, above the limit of ${limit}`]
     : ["Pass", `Score ${score}, below the limit of ${limit}`];
 }
@@ -278,13 +281,12 @@ function doubtAbout({ small, result }) {
     return `Enlarged from ${small.seen} to ${small.side} pixels, the picture lacks detail. ` + (result.corrected
       ? "Only what stands out from the rest of it counts, so a small defect can be missed."
       : "The verdict may be wrong.");
-  return result.unfamiliar
-    ? "Nearly the whole picture looks unfamiliar. Check focus, light and product before you trust the verdict." : "";
+  return result.unfamiliar ? "As a whole, the picture is less familiar than 99\u00a0% of the good training pictures. " +
+    "The reason can be focus, light, another product or a large defect." : "";
 }
 
 function factsOn(p) {
   const { result, condition, shows } = p;
-  if (isForeign(p)) return recordOf(shows);
   if (!result) return {};
   const verdictIs = (condition === "good") !== result.reject ? "right."
     : result.reject ? "wrong, a false alarm." : "wrong, the defect was missed.";
@@ -294,9 +296,7 @@ function factsOn(p) {
     "Actual condition": condition ? `${title(condition)}. The verdict is ${verdictIs}`
       : `Only you know: this is your picture. It was inspected as ${words(shows)}.`,
     ...(check && { "Picture check": check }),
-    ...(p.recorded
-      ? { "Source": "Recorded in the benchmark: the full model judged the original picture. You see a small copy." }
-      : { "Time": `${result.seconds.toFixed(2)} s ${product.served ? "in the API" : "in this browser"}` }),
+    "Time": `${result.seconds.toFixed(2)} s ${product.served ? "in the API" : "in this browser"}`,
   };
 }
 
@@ -348,8 +348,8 @@ function showScores() {
 /** Explain the patch under the pointer, or else the one that decided. */
 async function showSpot() {
   const { result, photo } = part ?? {}, side = patchesPerSide(), { name } = product;
-  $("marker").hidden = result?.worst === undefined; // recorded results do not tell
-  if ($("marker").hidden || !photo) return;
+  $("marker").hidden = !result;
+  if (!result || !photo) return;
   const patch = spot ?? result.worst, percent = (n) => `${100 * n / side}%`;
   const left = percent(patch % side), top = percent(Math.floor(patch / side));
   Object.assign($("marker").style, { left, top, width: percent(1) });
@@ -410,36 +410,22 @@ async function loadProducts() {
   const usable = (served ?? []).filter((model) => model.threshold !== null && model.size === small.size);
   // The recorded results only count for the model that achieved them; its threshold gives it away.
   const recordFor = (model) => records.find((p) => p.name === model.name && p.threshold === model.threshold);
-  // Every product appears once: with its full model, or else its small one, or else with recorded results alone.
-  const products = new Map([
-    ...records.map((p) => ({ name: p.name, normal_scores: [], test_set: p })),
-    ...small.products,
-    ...usable.map((model) => ({ ...model, served: true, test_set: recordFor(model) })),
-  ].map((item) => [item.name, item]));
-  for (const item of products.values())
-    if (!item.parts?.length) item.parts = recordedParts(records.find(({ name }) => name === item.name));
-  return { ...small, served, products: [...products.values()].sort((a, b) => a.name.localeCompare(b.name)) };
-}
-
-/** The test pictures in the recorded results of a product, good parts first. */
-function recordedParts(record) {
-  const isGood = (p) => p.condition === "good";
-  return (record?.examples ?? []).map((p) => ({ ...p, recorded: true, limit: record.threshold }))
-    .sort((a, b) => isGood(b) - isGood(a));
+  // Every product appears once: with its full model, or else with its small one.
+  const full = usable.map((model) => ({ ...model, served: true, test_set: recordFor(model) }));
+  const products = new Map([...small.products, ...full].map((item) => [item.name, item]));
+  return { ...small, products: [...products.values()].sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
 async function startInspection() {
   connectControls();
   try {
     info = await loadProducts();
-    if (info.products.some((p) => p.served))
+    const served = info.products.filter((item) => item.served);
+    if (served.length)
       $("where").textContent = "The API that serves this page runs the full models; pictures go only there.";
-    const tabOf = (item) => element("button", { type: "button", onclick: () => chooseProduct(item),
-      className: isLive(item) ? "live" : "" }, title(item.name));
-    $("products").append(...info.products.map(tabOf));
-    $("products").classList.toggle("mixed", !info.products.every(isLive)); // then a dot tells which ones are live
-    $("legend").hidden = info.products.every(isLive);
-    chooseProduct(info.products.find(isLive) ?? info.products[0]);
+    $("products").append(...info.products.map((item) =>
+      element("button", { type: "button", onclick: () => chooseProduct(item) }, title(item.name))));
+    chooseProduct(firstOf(served.length ? served : info.products));
     changeCamera();
     $("open").disabled = false; // from here on it does something
     new ResizeObserver(show).observe($("stage"));
