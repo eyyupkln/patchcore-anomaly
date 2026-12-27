@@ -13,11 +13,11 @@ choose its OK/DEFECT threshold. Benchmarked on all 15 categories of
 [MVTec AD](https://www.mvtec.com/company/research/datasets/mvtec-ad), and packaged as a CLI, a REST
 API with a Docker image, an ONNX export, and a web page that runs the model in the browser.
 
-<p align="center"><a href="https://eyyupkln.github.io/patchcore-anomaly/"><img src="assets/page.jpg" width="820" alt="The web page: metal nuts to inspect, one of them with the detected defect outlined in red, and the verdict: reject"></a></p>
+<p align="center"><a href="https://eyyupkln.github.io/patchcore-anomaly/"><img src="assets/page.jpg" width="820" alt="The web page: metal nuts to inspect, one of them with two bent teeth outlined in red, and the verdict: reject"></a></p>
 
-**[Try it in your browser](https://eyyupkln.github.io/patchcore-anomaly/)**: draw a scratch on a good part and see whether
-the model finds it, change focus and light until it fails, look up which remembered patch every spot is compared with, and
-go through the results of all 15 products.
+**[Try it in your browser](https://eyyupkln.github.io/patchcore-anomaly/)**: inspect parts of all 15 products, draw a scratch
+on a good one and see whether the model finds it, change focus and light until it fails, and look up which remembered patch
+every spot is compared with.
 
 **Mean over all 15 MVTec AD categories: 98.9 % image AUROC and 98.1 % pixel AUROC** (paper: 99.0 % and
 98.1 %), with no anomaly-detection library involved. At a threshold chosen without a single defect, the model
@@ -79,11 +79,12 @@ Only `torch`, `torchvision`, `scipy` and `scikit-learn` are used — no anomaly-
   result carries a warning to check the setup. It never changes the score or the verdict.
 - **Small pictures.** Enlarged to the input size, a picture with too few pixels is soft everywhere. Every patch is then
   far from the memory, and nearly every good part is rejected. With `relative=true`, the API judges what stands out from
-  the rest of the picture instead: it takes the distance of the picture as a whole, i.e. how far the median of the anomaly
-  map is above normal, off the score and the map. Missing detail and a defect move a patch in different directions, so
-  their distances add up like the sides of a right-angled triangle, and the squares are subtracted (90 % of the overall
-  one, since a defect lifts the median a little itself). A test with 45 good parts (30 of them the hardest of their
-  product) and 45 clear defects of all 15 products, shrunk to three sizes ([scores](results/small_pictures.csv)):
+  the rest of the picture instead, and so does the web page. It takes the distance of the picture as a whole, i.e. how far
+  the median of the anomaly map is above normal, off the score and the map. Missing detail and a defect move a patch in
+  different directions, so their distances add up like the sides of a right-angled triangle, and the squares are subtracted
+  (90 % of the overall one, since a defect lifts the median a little itself). A test of the full models with 45 good parts
+  (30 of them the hardest of their product) and 45 clear defects of all 15 products, shrunk to three sizes
+  ([scores](results/small_pictures.csv)):
 
   | Pixels per side | 90 | 150 | 224 | full size |
   |---|---|---|---|---|
@@ -264,8 +265,9 @@ cd patchcore-anomaly
 pip install -e ".[serve,onnx,faiss,dev]"     # install PyTorch with CUDA first if you have a GPU
 ```
 
-**First try, without registration or GPU.** A small open dataset of hazelnut kernels (6 MB) is enough to see every
-step work. The last command flags 19 of the 22 defective kernels and none of the 6 good ones:
+**First try, without registration or GPU.** A small open dataset of hazelnut kernels (6 MB, from
+[anomalib](https://github.com/open-edge-platform/anomalib), CC BY-SA 4.0) is enough to see every step work. The last command
+flags 19 of the 22 defective kernels and none of the 6 good ones:
 
 ```bash
 python scripts/prepare_hazelnut.py
@@ -344,21 +346,28 @@ docker run -p 8000:8000 -v "$PWD/models:/models:ro" patchcore-api
 docker run -p 8000:8000 -v "$PWD/models:/models:ro" -e PATCHCORE_SEARCH=faiss-ivf patchcore-api
 ```
 
-**Web page** — [`docs/`](docs) is a static page that runs a small model in the visitor's browser with ONNX Runtime Web.
-There is no server, and pictures never leave the computer. [`scripts/export_web.py`](scripts/export_web.py) puts the whole
-model, from the picture to the score, into one ONNX file; browser and `evaluate.py` agree to about 0.1 %. The page
+**Web page** — [`docs/`](docs) is a static page that runs a small model of each product in the visitor's browser with ONNX
+Runtime Web. There is no server, and pictures never leave the computer. [`scripts/export_web.py`](scripts/export_web.py) puts
+the whole model, from the picture to the score, into one ONNX file; browser and `evaluate.py` agree to about 0.1 %. The page
 
 - explains a verdict: this spot was compared with that spot of that good part;
 - lets visitors draw a defect, which goes into the picture before the model sees it;
-- finds out which product a visitor's picture shows. If it is none of them, or there is no live model for it, the page says
-  that the part was not inspected, instead of rejecting a flawless one;
+- finds out which product a visitor's picture shows and takes the model of that one. It recognised 1,722 of the 1,725 test
+  pictures; when it is not sure, it says so instead of rejecting a part that it does not know;
 - warns when a picture has too few pixels or looks unfamiliar as a whole.
 
-All 15 products are on it. Those without a live model show the recorded verdicts of the full model on their clearest and
-hardest test pictures. A [short notebook](notebooks/live_models_on_colab.ipynb)
+Visitors have to download the models, so these are small: 6 MB for the network (ResNet-18), which all products share, and
+about 2 MB for the memory of each product (1 % coreset). That costs accuracy, above all on capsule, pill, screw and grid:
+
+| On all test pictures | Defects caught | Good parts rejected |
+|---|---|---|
+| Full models, as in the results above | 1,089 of 1,258 | 21 of 467 |
+| Small models on the web page | 960 of 1,258 | 9 of 467 |
+
+A [short notebook](notebooks/live_models_on_colab.ipynb)
 ([open it in Colab](https://colab.research.google.com/github/eyyupkln/patchcore-anomaly/blob/main/notebooks/live_models_on_colab.ipynb))
-trains a small model of every product in about half an hour on a free GPU. Served by the REST API, the same page inspects
-with the full models of the folder `models/` instead, also with those of your own products.
+trains them in about half an hour on a free GPU. Served by the REST API, the same page inspects with the full models of the
+folder `models/` instead, also with those of your own products.
 
 ```bash
 python -m http.server -d docs                                    # then open http://localhost:8000
@@ -491,9 +500,7 @@ tests/                pytest suite on synthetic data
 ## License
 
 Code: MIT. The MVTec AD dataset is **not** included; it is released under CC BY-NC-SA 4.0.
-The pictures in `assets/`, `results/` and `docs/`, and the memory banks in `docs/model/`, are derived from MVTec AD and are
-shared under the same CC BY-NC-SA 4.0 terms (non-commercial use, attribution to MVTec Software GmbH). The exception are the
-hazelnut kernels on the web page: these pictures, resized, and the memory bank made from them come from the `hazelnut_toy`
-dataset of [anomalib](https://github.com/open-edge-platform/anomalib), CC BY-SA 4.0. `docs/model/model.onnx` contains the
+The pictures in `assets/` and `docs/`, and the memory banks in `docs/model/`, are derived from MVTec AD and are shared under
+the same CC BY-NC-SA 4.0 terms (non-commercial use, attribution to MVTec Software GmbH). `docs/model/model.onnx` contains the
 ResNet-18 weights of torchvision (BSD 3-Clause). The typeface Barlow is licensed under the
 [SIL Open Font License](docs/fonts/OFL.txt).

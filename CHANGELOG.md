@@ -3,18 +3,19 @@
 ## 1.3.0
 
 **New**
-- Web page (`docs/`, for GitHub Pages): inspect parts live in the browser, draw a defect, change focus and light, see which
-  remembered patch every spot is compared with, and go through the results of all 15 products. Backbone, search and
-  scoring run as one ONNX graph, exported with `scripts/export_web.py`; the scores agree with those of `evaluate.py` to
-  about 0.1 %. Products without a live model show the recorded verdicts of the full one.
+- Web page (`docs/`, for GitHub Pages): inspect parts of all 15 products live in the browser, draw a defect, change focus and
+  light, see which remembered patch every spot is compared with, and go through the results of the full models. Backbone,
+  search and scoring run as one ONNX graph, exported with `scripts/export_web.py`; the scores agree with those of
+  `evaluate.py` to about 0.1 %.
 - `uvicorn api:app` serves the same page with the full models of the folder `models/`, also with those of your own products.
-- `notebooks/live_models_on_colab.ipynb` trains small models of all 15 products for the page in about half an hour.
+- `notebooks/live_models_on_colab.ipynb` trains the small models of the page in about half an hour. They catch 960 of the
+  1,258 defects and reject 9 of the 467 good parts; the full ones catch 1,089 and reject 21.
 - Drift warning: `predict.py`, the API and the web page report when nearly the whole picture looks unfamiliar (median
   patch distance above the 99th percentile of the held-out normal images). That points to the camera, the weak spot
   found in the 1.2 robustness study. Scores and verdicts stay the same.
 - Pictures with too few pixels: enlarged, they are soft everywhere, so nearly every good part was rejected. With
-  `relative=true` the API judges only what stands out from the rest of the picture. Of 45 good parts shrunk to 90 px, 17
-  are rejected instead of 42; 44 of 45 clear defects are caught.
+  `relative=true` the API judges only what stands out from the rest of the picture, as the web page does. Of 45 good parts
+  shrunk to 90 px, 17 are rejected instead of 42; 44 of 45 clear defects are caught.
 - `train.py --full-image` inspects the whole picture. The paper's central crop sees 77 % of a square picture but only
   43 % of a 16:9 one, and a defect outside it can never be found.
 - Results are drawn on the photo in its own colours, with a line around the detected area, instead of under a rainbow
