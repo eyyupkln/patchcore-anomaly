@@ -10,7 +10,7 @@ let spot; // number of the patch under the pointer; undefined: the most unusual 
 let version = 0; // goes up when camera or product change: results of an older version are out of date
 let working = false;
 let smallModel = "loading"; // then "ready" or "failed"; it inspects in the browser, and it recognises products
-let waiting = ["Loading the model", "Starting"]; // shown instead of a verdict while the small model is needed
+let network; // how much of the small model is here, [bytes, all bytes]; product.download is the same for its memory
 
 const camera = () => ({ blur: Number($("blur").value), light: Number($("light").value) });
 const patchesPerSide = () => info.size / 8;
@@ -62,8 +62,20 @@ async function work() {
 
 async function inspectWith(item, picture, relative) {
   if (item.served) return judgeServed(await askServer(item.name, picture, relative));
-  const bank = await once(item, "memory", () => loadBank(`model/${item.name}.bin`, item.bank));
-  return judge(await inspect(picture, bank), item, relative);
+  return judge(await inspect(picture, await memoryOf(item)), item, relative);
+}
+
+/** The memory bank of a small model, downloaded once. */
+function memoryOf(item) {
+  const all = 2 * item.bank[0] * item.bank[1]; // 16 bits per number
+  const report = (loaded) => {
+    item.download = loaded < all ? [loaded, all] : undefined;
+    if (item === product) showVerdict();
+  };
+  return once(item, "memory", () => {
+    report(0);
+    return loadBank(`model/${item.name}.bin`, item.bank, report);
+  });
 }
 
 /** Prepare the pictures of a part: `small` is what the model gets, `large` is for the screen. */
@@ -161,6 +173,7 @@ function chooseProduct(item, own) {
   version++;
   choosePart(own ?? tray.find((p) => p.file === FIRST_PART[item.name]) ??
     tray.find((p) => p.condition !== "good") ?? tray[0]);
+  if (!item.served) memoryOf(item).catch(() => {}); // work() needs it soon, and tells if it fails
 }
 
 /** A picture of another product moves to the parts of that product. Returns whether it did. */
@@ -244,16 +257,11 @@ function showTile(p) {
 }
 
 function show() {
-  const [headline, text] = part ? verdictOn(part)
-    : ["No picture yet", "Open a picture of this product to inspect it."];
-  $("verdict").dataset.verdict = headline.toLowerCase(); // sets the colour
-  $("verdict-title").textContent = headline;
-  $("verdict-text").textContent = text;
+  showVerdict();
   $("facts").replaceChildren(...Object.entries(part ? factsOn(part) : {}).flatMap(([term, fact]) =>
     [element("dt", {}, term), element("dd", {}, ...[fact].flat())]));
   $("facts").classList.toggle("doubtful", Boolean(part?.result && doubtAbout(part)));
   $("explanation").hidden = !canExplain(product) || !part || isForeign(part);
-  $("progress").hidden = smallModel !== "loading" || !part || canInspect(part);
   $("camera").disabled = !part;
   $("draw").disabled = !part || isForeign(part);
   $("inks").hidden = $("draw").disabled || !penIsOn();
@@ -263,13 +271,33 @@ function show() {
   showSpot();
 }
 
+const NOT_LOADED = ["The model could not be loaded",
+  "Check your connection and reload the page. The results below work without it."];
+
+function showVerdict() {
+  const [headline, text, loaded] = part ? verdictOn(part) : !product ? NOT_LOADED
+    : ["No picture yet", "Open a picture of this product to inspect it."];
+  $("verdict").dataset.verdict = headline.toLowerCase(); // sets the colour
+  $("verdict-title").textContent = headline;
+  $("verdict-text").textContent = text;
+  $("progress").hidden = loaded === undefined;
+  $("progress").value = loaded ?? 0;
+}
+
+/** Headline and text for a part. While it waits for a download, a third entry tells which share of that is here. */
 function verdictOn(p) {
   const { result, error } = p;
   if (error) return ["Not inspected", error];
   if (isForeign(p))
     return ["Not inspected", `This does not look like one of the ${Object.keys(info.signatures).length} products. ` +
       "If it is one, choose that product and open the picture again."];
-  if (!result) return canInspect(p) ? ["Inspecting", ""] : waiting;
+  if (!result) {
+    if (smallModel === "failed" && !canInspect(p)) return NOT_LOADED;
+    const awaited = canInspect(p) ? product.download : network;
+    if (!awaited) return ["Inspecting", ""];
+    const [loaded, all] = awaited.map((bytes) => (bytes / 2 ** 20).toFixed(1));
+    return ["Loading the model", `${loaded} of ${all} MB`, awaited[0] / awaited[1]];
+  }
   const score = result.score.toFixed(2), limit = product.threshold.toFixed(2);
   return result.reject ? ["Reject", `Score ${score}, above the limit of ${limit}`]
     : ["Pass", `Score ${score}, below the limit of ${limit}`];
@@ -420,6 +448,7 @@ async function startInspection() {
   connectControls();
   try {
     info = await loadProducts();
+    network = [0, info.model_bytes];
     const served = info.products.filter((item) => item.served);
     if (served.length)
       $("where").textContent = "The API that serves this page runs the full models; pictures go only there.";
@@ -429,20 +458,15 @@ async function startInspection() {
     changeCamera();
     $("open").disabled = false; // from here on it does something
     new ResizeObserver(show).observe($("stage"));
-    const megabytes = (bytes) => (bytes / 2 ** 20).toFixed(1);
-    await loadModel("model/model.onnx", (bytes) => {
-      $("progress").value = bytes / info.model_bytes;
-      if (bytes < info.model_bytes) waiting[1] = `${megabytes(bytes)} of ${megabytes(info.model_bytes)} MB`;
-      if (part && !canInspect(part)) $("verdict-text").textContent = waiting[1];
+    await loadModel("model/model.onnx", (loaded) => {
+      network[0] = loaded;
+      showVerdict();
     });
     smallModel = "ready";
   } catch (error) {
     console.error(error);
     smallModel = "failed";
-    waiting = ["The model could not be loaded",
-      "Check your connection and reload the page. The results below work without it."];
-    [$("verdict-title").textContent, $("verdict-text").textContent] = waiting;
-    $("progress").hidden = true;
+    showVerdict();
   }
   if (!part) return;
   show();

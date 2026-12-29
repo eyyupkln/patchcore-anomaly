@@ -7,23 +7,27 @@ const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225]; // ImageNet nor
 
 let session;
 
-async function loadModel(url, onProgress) {
-  ort.env.wasm.numThreads = 1; // more threads need HTTP headers that GitHub Pages cannot send
-  ort.env.wasm.proxy = true; // compute in a worker, so that the page stays responsive
+/** Download a file and tell on the way how many bytes are here. */
+async function download(url, onProgress) {
   const chunks = [];
   let loaded = 0;
   for (const reader = (await fetchFile(url)).body.getReader(); ;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) return new Blob(chunks).arrayBuffer();
     chunks.push(value);
     onProgress(loaded += value.length);
   }
-  session = await ort.InferenceSession.create(await new Blob(chunks).arrayBuffer());
+}
+
+async function loadModel(url, onProgress) {
+  ort.env.wasm.numThreads = 1; // more threads need HTTP headers that GitHub Pages cannot send
+  ort.env.wasm.proxy = true; // compute in a worker, so that the page stays responsive
+  session = await ort.InferenceSession.create(await download(url, onProgress));
 }
 
 /** The memory bank of a product: `shape` = [patches, numbers per patch], 16 bits per number. */
-async function loadBank(url, shape) {
-  return { shape, data: new Uint16Array(await (await fetchFile(url)).arrayBuffer()) };
+async function loadBank(url, shape, onProgress) {
+  return { shape, data: new Uint16Array(await download(url, onProgress)) };
 }
 
 /** Inspect one picture. Every patch gets its distance to the most similar remembered patch, and that one's number. */

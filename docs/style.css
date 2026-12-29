@@ -49,9 +49,9 @@ table { border-collapse: collapse; }
 
 /* ------------------------------------------------------------------------------------- top and intro */
 .top { position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--line); }
-.top .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1.5rem; min-height: 3.75rem; }
+.top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; min-height: 3.75rem; }
 .top a { color: inherit; text-decoration: none; }
-.brand { display: flex; align-items: center; gap: 0.6rem; font-weight: 600; }
+.brand { display: flex; align-items: center; gap: 0.6rem; font-weight: 600; line-height: 1.2; }
 .brand svg { fill: var(--ink); }
 .brand .odd { fill: #d8232f; }
 nav { display: flex; align-items: center; gap: 1.5rem; }
@@ -225,23 +225,25 @@ footer p + p { margin-top: 0.6rem; color: var(--soft); }
   .decision { border-top: 1px solid var(--line); }
   .cards { grid-template-columns: 1fr 1fr; }
 }
-@media (max-width: 36rem) {
+@media (max-width: 40rem) {
   .station, .explorer { margin: 0 -1rem; border-width: 1px 0; border-radius: 0; }
   .station-top, .tray, .viewer, .camera, .decision > *, .explanation-top, .explanation li, .gallery { padding-left: 1rem; padding-right: 1rem; }
   .top .wrap { gap: 0.75rem; }
-  .brand { gap: 0.45rem; font-size: 1rem; }
+  .brand { gap: 0.45rem; font-size: min(1rem, 4.2vw); }
   nav a:not(.code) { display: none; }
   .explanation ol { grid-template-columns: minmax(0, 1fr); }
   .explanation li + li { border-left: 0; border-top: 1px solid var(--hair); }
   .explanation li > p:first-child { min-height: 0; }
   .explanation li > canvas, .explanation figure { max-width: 17rem; }
   #product-table { font-size: 0.9375rem; }
-  #product-table :is(th, td) { padding-inline: 0.3rem; }
+  #product-table :is(th, td) { padding-inline: 0.2rem; }
   #product-table :is(th, td):first-child { padding-left: 1rem; }
   #product-table :is(th, td):last-child { padding-right: 1rem; }
   #product-table thead th { white-space: normal; }
   #product-table thead button { text-align: inherit; }
+  #product-table tbody button { gap: 0.5rem; }
   #product-table td i { display: none; }
   #product-table td span { min-width: 0; }
 }
+@media (max-width: 22rem) { #product-table img { display: none; } }
 @media (prefers-reduced-motion: reduce) { :root { scroll-behavior: auto; } }
