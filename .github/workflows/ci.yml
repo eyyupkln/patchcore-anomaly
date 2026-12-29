@@ -21,7 +21,6 @@ jobs:
   test:
     name: test (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}   # reported, but not blocking until its first green run
     strategy:
       fail-fast: false
       matrix:
