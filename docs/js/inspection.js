@@ -3,8 +3,8 @@
 
 let info; // model/products.json; if the API serves this page, its full models take the place of the small ones
 let product; // the selected entry of info.products
-// The selected part, { url or blob or lines, condition, shows, sure, small, large, truth, photo, result, version,
-// tile }; undefined if there is no picture of the product yet.
+// The selected part, { url or blob or lines, unframed, condition, shows, sure, small, large, truth, photo, result,
+// version, tile }; undefined if there is no picture of the product yet.
 let part;
 let spot; // number of the patch under the pointer; undefined: the most unusual one
 let version = 0; // goes up when camera or product change: results of an older version are out of date
@@ -38,7 +38,7 @@ async function work() {
       const { small } = next;
       // The signatures come from the small model, and your own products are not among them.
       if (next.shows === undefined)
-        Object.assign(next, smallModel === "ready" && name in info.signatures ? await recognise(next.blob, name)
+        Object.assign(next, smallModel === "ready" && name in info.signatures ? await recognise(next.unframed, name)
           : { shows: name });
       const relative = isEnlarged(small) && Boolean(next.sure); // without knowing the product, anything could pass
       const result = isForeign(next) ? undefined
@@ -81,14 +81,15 @@ function memoryOf(item) {
 /** Prepare the pictures of a part: `small` is what the model gets, `large` is for the screen. */
 function loadPart(p) {
   const { served, inside = 1 } = product, side = info.size;
+  const own = inside < 1 ? p.blob : p.unframed; // a frame lies outside the central square that a full model sees
   const read = async (ending, ...sides) =>
-    readPicture(p.blob ?? await (await fetchFile(p.url + ending)).blob(), inside, ...sides);
+    readPicture(own ?? await (await fetchFile(p.url + ending)).blob(), inside, ...sides);
   return once(p, "loaded", async () => {
     if (p.masked ?? (p.url && p.condition !== "good"))
       p.truth = greyValues(toCanvas((await read("_truth.png", side))[0]), 255);
     // The small models have a copy of their own, without JPEG artefacts. The full ones see a smaller part of the
     // picture, and more of its details: that comes from the large copy.
-    if (p.blob || served) [p.small, p.large] = await read(".jpg", side, 2 * side);
+    if (own || served) [p.small, p.large] = await read(".jpg", side, 2 * side);
     else [[p.small], [p.large]] = await Promise.all([read(".png", side), read(".jpg", 2 * side)]);
   });
 }
@@ -201,8 +202,11 @@ function choosePart(p) {
 
 async function openPicture(file) {
   if (!file || !product) return;
-  const own = { blob: file, picture: URL.createObjectURL(file) }, { tray } = product;
+  let own, tray;
   try {
+    const unframed = await withoutFrame(file);
+    own = { blob: file, unframed, picture: URL.createObjectURL(unframed) };
+    ({ tray } = product);
     await loadPart(own);
   } catch {
     $("open-message").textContent = `${file.name} is not a picture. Choose a PNG, JPEG or WebP file.`;
@@ -322,7 +326,8 @@ function factsOn(p) {
     (result.unfamiliar === false ? "The picture as a whole looks like the training pictures." : "");
   return {
     "Actual condition": condition ? `${title(condition)}. The verdict is ${verdictIs}`
-      : `Only you know: this is your picture. It was inspected as ${words(shows)}.`,
+      : `Only you know: this is your picture. It was inspected as ${words(shows)}` +
+        `${p.unframed === p.blob || product.inside < 1 ? "" : ", without the frame around it"}.`,
     ...(check && { "Picture check": check }),
     "Time": `${result.seconds.toFixed(2)} s ${product.served ? "in the API" : "in this browser"}`,
   };

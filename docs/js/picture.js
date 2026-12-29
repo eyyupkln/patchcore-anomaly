@@ -21,6 +21,50 @@ async function readPicture(blob, inside, ...sides) {
     : resizeRows(resizeRows(rgb, width, height, side), height, side, side) }));
 }
 
+/**
+ * A visitor's picture without the frame that a screenshot of a photo often has: a line, or a strip of the page around
+ * it. Nothing like that was in the training pictures, so the model would mark it. Without a frame, the file itself.
+ */
+async function withoutFrame(file) {
+  const bitmap = await createImageBitmap(file, { colorSpaceConversion: "none" }), { width, height } = bitmap;
+  if (Math.max(width, height) > 4000) return file; // too large for the canvas of a phone, and for a screenshot
+  const canvas = element("canvas", { width, height });
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  const widths = frameOf(valuesOf(canvas), width, height);
+  if (!Math.max(...widths)) return file;
+  const more = Math.round(0.02 * Math.min(width, height)); // where its corners are round, a frame reaches further in
+  const [left, right, top, bottom] = widths.map((found) => found + more);
+  const photo = element("canvas", { width: width - left - right, height: height - top - bottom });
+  photo.getContext("2d").drawImage(canvas, -left, -top);
+  return new Promise((done) => photo.toBlob(done));
+}
+
+/**
+ * The width of the frame at the left, right, top and bottom. The line next to the photo has one colour and differs from
+ * the photo along the whole side. In the test pictures, no edge does that so close to the border.
+ */
+function frameOf(rgb, width, height) {
+  const differ = (a, b) =>
+    Math.max(Math.abs(rgb[a] - rgb[b]), Math.abs(rgb[a + 1] - rgb[b + 1]), Math.abs(rgb[a + 2] - rgb[b + 2]));
+  const cut = (depth, length, at) => { // at(i, p): the pixel i steps from the border, p steps along it
+    const from = Math.round(0.1 * length), to = length - from; // the corners may be round
+    let found = 0;
+    for (let i = 0; i < 0.06 * depth; i++) {
+      let edge = 0;
+      for (let p = from; p < to; p++)
+        edge += differ(at(i, p), at(i, length >> 1)) <= 16 && differ(at(i, p), at(i + 2, p)) > 24;
+      if (edge >= 0.9 * (to - from)) found = i + 2;
+    }
+    return found;
+  };
+  return [
+    cut(width, height, (i, p) => 3 * (p * width + i)),
+    cut(width, height, (i, p) => 3 * (p * width + width - 1 - i)),
+    cut(height, width, (i, p) => 3 * (i * width + p)),
+    cut(height, width, (i, p) => 3 * ((height - 1 - i) * width + p)),
+  ];
+}
+
 function valuesOf(canvas) {
   const { width, height } = canvas, rgba = canvas.getContext("2d").getImageData(0, 0, width, height).data;
   const rgb = new Uint8ClampedArray(3 * width * height);

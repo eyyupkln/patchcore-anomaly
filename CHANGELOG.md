@@ -16,6 +16,8 @@
 - Pictures with too few pixels: enlarged, they are soft everywhere, so nearly every good part was rejected. With
   `relative=true` the API judges only what stands out from the rest of the picture, as the web page does. Of 45 good parts
   shrunk to 90 px, 17 are rejected instead of 42; 44 of 45 clear defects are caught.
+- The web page cuts off the frame that a screenshot of a photo often has. The model would mark it as a defect, because
+  nothing like it was in the training pictures.
 - `train.py --full-image` inspects the whole picture. The paper's central crop sees 77 % of a square picture but only
   43 % of a 16:9 one, and a defect outside it can never be found.
 - Results are drawn on the photo in its own colours, with a line around the detected area, instead of under a rainbow
